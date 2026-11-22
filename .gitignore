@@ -1,0 +1,8 @@
+/target
+/.bedrockdroid
+**/*.rs.bk
+.DS_Store
+*.log
+/ui/node_modules
+/ui/dist
+/dist

@@ -1,0 +1,864 @@
+//! Headless emulator plus scrcpy play workflow.
+//!
+//! The emulator owns the Android device and scrcpy is only the display/input
+//! client. Every process is started with an argv vector, and the private ADB
+//! environment is passed to scrcpy so it cannot attach to the host's shared
+//! ADB server.
+
+use crate::{
+    EmulatorError, EmulatorExit, GpuMode, LaunchOptions, RunningEmulator, isolated_adb, start,
+};
+use android_adb::{Adb, AndroidDeviceInfo};
+use bd_home::Home;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+const SCRCPY_INSTALL_HINT: &str = "sudo dnf install scrcpy";
+
+#[derive(Debug, Clone)]
+pub struct ScrcpyInstallation {
+    pub path: PathBuf,
+    pub major: u32,
+}
+
+/// Video presets for the scrcpy stream. The guest encodes the stream in
+/// software, so lowering the longest edge and frame rate leaves more vCPU time
+/// for the game and keeps input latency down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrcpyQuality {
+    /// Small and light: 960 px, 30 fps.
+    Performance,
+    /// Default balance: 1280 px, 60 fps.
+    #[default]
+    Balanced,
+    /// Sharper text and 3D: 1920 px, 60 fps.
+    High,
+    /// Maximum sharpness on a high-DPI monitor: 2560 px, 60 fps.
+    Ultra,
+}
+
+impl ScrcpyQuality {
+    pub const ALL: [Self; 4] = [Self::Performance, Self::Balanced, Self::High, Self::Ultra];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "Performance (960 px, 30 fps)",
+            Self::Balanced => "Balanced (1280 px, 60 fps)",
+            Self::High => "High (1920 px, 60 fps)",
+            Self::Ultra => "Ultra (2560 px, 60 fps)",
+        }
+    }
+
+    #[must_use]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Performance => {
+                "Smallest stream at 6 Mbps and a 1280 px guest panel; best for slow hosts."
+            }
+            Self::Balanced => {
+                "Recommended. 12 Mbps keeps text readable while leaving headroom for the guest."
+            }
+            Self::High => {
+                "Sharp 1080p stream at 32 Mbps. The guest spends more CPU encoding, so the game may run slower."
+            }
+            Self::Ultra => {
+                "2560 px guest panel and stream at 48 Mbps. Sharpest on a 4K monitor, but the guest renders and encodes four times the pixels of Balanced."
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn max_size(self) -> u32 {
+        match self {
+            Self::Performance => 960,
+            Self::Balanced => 1280,
+            Self::High => 1920,
+            Self::Ultra => 2560,
+        }
+    }
+
+    #[must_use]
+    pub fn max_fps(self) -> u32 {
+        match self {
+            Self::Performance => 30,
+            Self::Balanced | Self::High | Self::Ultra => 60,
+        }
+    }
+
+    /// scrcpy's default is 8 Mbps, which is visibly soft for a 1080p stream
+    /// with detailed terrain. Scale the encoder budget with the resolution.
+    #[must_use]
+    pub fn bit_rate(self) -> u32 {
+        match self {
+            Self::Performance => 6_000_000,
+            Self::Balanced => 12_000_000,
+            Self::High => 32_000_000,
+            Self::Ultra => 48_000_000,
+        }
+    }
+
+    /// Guest panel cap used by a fullscreen play launch.
+    ///
+    /// A larger guest panel is the only way to make a 4K fullscreen window
+    /// sharper: scrcpy can only mirror what Android renders. Performance keeps
+    /// the guest light, Balanced and High match 1080p, and Ultra raises the
+    /// panel to 2560x1600 so the stream is upscaled less on a high-DPI monitor.
+    #[must_use]
+    pub fn panel_cap(self) -> (u32, u32) {
+        match self {
+            Self::Performance => (1280, 800),
+            Self::Balanced | Self::High => (1920, 1080),
+            Self::Ultra => (2560, 1600),
+        }
+    }
+
+    /// Resolution request for a fullscreen play launch.
+    #[must_use]
+    pub fn auto_resolution(self) -> crate::ResolutionChoice {
+        let (max_width, max_height) = self.panel_cap();
+        crate::ResolutionChoice::Auto {
+            max_width,
+            max_height,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayOptions {
+    pub avd: String,
+    pub orientation: String,
+    pub auto_run_package: Option<String>,
+    pub resolution: crate::ResolutionChoice,
+    /// Rewrite the AVD panel before launching when it differs from the plan.
+    pub update_resolution: bool,
+    pub boot_timeout: Duration,
+    /// Renderer for the headless emulator; `Auto` resolves to `Host`.
+    pub gpu: GpuMode,
+    /// Open the scrcpy window fullscreen. Only affects the scrcpy client.
+    pub fullscreen: bool,
+    /// scrcpy stream resolution and frame-rate preset.
+    pub scrcpy_quality: ScrcpyQuality,
+    /// Treat SIGINT as a request to close scrcpy and shut the emulator down.
+    /// The GUI disables this so it does not install a process-wide handler.
+    pub handle_ctrl_c: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum PlayEvent {
+    Stage(String),
+    Warning(String),
+    Resolution {
+        width: u32,
+        height: u32,
+        density: u32,
+        source: Option<String>,
+        updated: bool,
+    },
+    Started {
+        serial: String,
+        pid: u32,
+        log_dir: PathBuf,
+    },
+    Booted(AndroidDeviceInfo),
+    ScrcpyStarted {
+        version: String,
+        /// Whether this scrcpy version forwards a UHID gamepad.
+        gamepad: bool,
+    },
+    Note(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayReport {
+    pub avd: String,
+    pub serial: String,
+    pub scrcpy_version: String,
+    pub scrcpy_exit_code: Option<i32>,
+    pub emulator: EmulatorExit,
+}
+
+/// Run the full play workflow: optionally match the AVD panel to the monitor,
+/// boot the emulator headless, then attach a scrcpy client with UHID mouse,
+/// keyboard, and (scrcpy 3+) gamepad input.
+#[allow(clippy::too_many_lines)]
+pub async fn play<F>(
+    home: &Home,
+    options: &PlayOptions,
+    mut emit: F,
+) -> Result<PlayReport, EmulatorError>
+where
+    F: FnMut(PlayEvent),
+{
+    home.ensure_layout()?;
+    let summary = crate::list_avds(home)?
+        .into_iter()
+        .find(|avd| avd.name == options.avd)
+        .ok_or_else(|| EmulatorError::AvdNotFound {
+            name: options.avd.clone(),
+            root: home.avd_dir(),
+        })?;
+
+    let expected_size = if options.update_resolution {
+        match crate::resolve_resolution(options.resolution, &options.orientation) {
+            Ok(plan) => {
+                let updated =
+                    summary.width != Some(plan.width) || summary.height != Some(plan.height);
+                if updated {
+                    crate::set_avd_resolution(
+                        home,
+                        &options.avd,
+                        plan.width,
+                        plan.height,
+                        plan.density,
+                    )?;
+                }
+                emit(PlayEvent::Resolution {
+                    width: plan.width,
+                    height: plan.height,
+                    density: plan.density,
+                    source: plan.source().map(|source| source.label().to_owned()),
+                    updated,
+                });
+                Some((plan.width, plan.height))
+            }
+            Err(error) => {
+                emit(PlayEvent::Warning(format!(
+                    "could not auto-detect the monitor ({error}); keeping the AVD resolution"
+                )));
+                summary.width.zip(summary.height)
+            }
+        }
+    } else {
+        summary.width.zip(summary.height)
+    };
+
+    let scrcpy = find_scrcpy_in(home)?;
+    let adb = isolated_adb(home)?;
+
+    emit(PlayEvent::Stage(
+        "Starting the Android Emulator without a window".to_owned(),
+    ));
+    let (running, info) = boot_with_fallback(home, options, &adb, &mut emit).await?;
+
+    emit(PlayEvent::Booted(info.clone()));
+    let serial = running.serial().to_owned();
+    if let Err(error) = adb.tune_interactive(&serial).await {
+        emit(PlayEvent::Warning(format!(
+            "could not apply the emulator performance profile: {error}"
+        )));
+    }
+    if let Err(error) = adb
+        .apply_orientation(&serial, options.orientation == "landscape")
+        .await
+    {
+        emit(PlayEvent::Warning(format!(
+            "could not lock the {} orientation: {error}",
+            options.orientation
+        )));
+    }
+    if let Some(package) = options.auto_run_package.as_deref() {
+        // Install the app-scoped immersive policy before the activity comes
+        // forward so the status and navigation bars never flash during
+        // startup. Other apps, including the Android home screen, keep them.
+        if let Err(error) = adb
+            .set_immersive_mode_for_package(&serial, Some(package), true)
+            .await
+        {
+            emit(PlayEvent::Warning(format!(
+                "could not hide the Android system bars for `{package}`: {error}"
+            )));
+        }
+        match adb.launch_package(&serial, package).await {
+            Ok(details) => {
+                emit(PlayEvent::Note(format!("Auto-run: {details}")));
+                // Pinning the task also blanks the status bar, hides
+                // notifications and heads-up alerts, and blocks the shade:
+                // the activity manager applies STATUS_BAR_MASK_PINNED for the
+                // lifetime of the lock-task session.
+                match adb.lock_task_for_package(&serial, package).await {
+                    Ok(task_id) => emit(PlayEvent::Note(format!(
+                        "Kiosk mode: task {task_id} is pinned; Home, Recents, Back, the \
+                         notification shade, and heads-up alerts are blocked."
+                    ))),
+                    Err(error) => emit(PlayEvent::Warning(format!(
+                        "could not pin `{package}` to the screen: {error}"
+                    ))),
+                }
+            }
+            Err(error) => emit(PlayEvent::Warning(format!(
+                "could not auto-run `{package}`: {error}"
+            ))),
+        }
+    } else {
+        // A previous session may have left a wildcard policy behind; the
+        // Android home screen should keep its normal bars.
+        if let Err(error) = adb.set_immersive_mode(&serial, false).await {
+            emit(PlayEvent::Warning(format!(
+                "could not restore the Android system bars: {error}"
+            )));
+        }
+    }
+
+    if let Some((width, height)) = expected_size {
+        match adb.physical_size(&serial).await {
+            Ok((actual_w, actual_h)) if (actual_w, actual_h) != (width, height) => {
+                emit(PlayEvent::Warning(format!(
+                    "guest wm size reports {actual_w}x{actual_h}, expected {width}x{height}; \
+                     the emulator may have ignored the AVD panel"
+                )));
+            }
+            Ok(_) => emit(PlayEvent::Note(format!(
+                "Guest display matches the AVD panel ({width}x{height})."
+            ))),
+            Err(error) => emit(PlayEvent::Warning(format!(
+                "could not verify the guest display with `wm size`: {error}"
+            ))),
+        }
+    }
+
+    let args = build_scrcpy_args(
+        &serial,
+        scrcpy.major,
+        options.fullscreen,
+        options.scrcpy_quality,
+    );
+    emit(PlayEvent::Note(format!(
+        "scrcpy stream: up to {} px, {} fps, {} Mbps.",
+        options.scrcpy_quality.max_size(),
+        options.scrcpy_quality.max_fps(),
+        options.scrcpy_quality.bit_rate() / 1_000_000
+    )));
+    emit(PlayEvent::Stage(if options.fullscreen {
+        "Opening the fullscreen scrcpy window".to_owned()
+    } else {
+        "Opening the scrcpy window".to_owned()
+    }));
+
+    let mut command = Command::new(&scrcpy.path);
+    command.args(&args);
+    apply_scrcpy_environment(home, &adb, &mut command);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = running.shutdown(&adb).await;
+            return Err(EmulatorError::ScrcpyProbe {
+                path: scrcpy.path,
+                details: error.to_string(),
+            });
+        }
+    };
+    emit(PlayEvent::ScrcpyStarted {
+        version: scrcpy_version_string(scrcpy.major),
+        gamepad: scrcpy.major >= 3,
+    });
+
+    let scrcpy_status = if options.handle_ctrl_c {
+        tokio::select! {
+            status = child.wait() => status,
+            _ = tokio::signal::ctrl_c() => {
+                emit(PlayEvent::Warning(
+                    "Ctrl-C received; closing scrcpy and the emulator".to_owned(),
+                ));
+                let _ = child.start_kill();
+                let status = child.wait().await;
+                let _ = adb.unlock_task(&serial).await;
+                let emulator = running.shutdown(&adb).await;
+                return finish(scrcpy_path_code(&status), emulator, options, &serial, scrcpy.major);
+            }
+        }
+    } else {
+        child.wait().await
+    };
+    let emulator = {
+        // Leave lock task mode first so a stuck emulator cannot keep the guest
+        // pinned with no scrcpy window attached.
+        let _ = adb.unlock_task(&serial).await;
+        running.shutdown(&adb).await
+    };
+    finish(
+        scrcpy_status.ok().and_then(|status| status.code()),
+        emulator,
+        options,
+        &serial,
+        scrcpy.major,
+    )
+}
+
+fn finish(
+    scrcpy_exit_code: Option<i32>,
+    emulator: Result<EmulatorExit, EmulatorError>,
+    options: &PlayOptions,
+    serial: &str,
+    scrcpy_major: u32,
+) -> Result<PlayReport, EmulatorError> {
+    Ok(PlayReport {
+        avd: options.avd.clone(),
+        serial: serial.to_owned(),
+        scrcpy_version: scrcpy_version_string(scrcpy_major),
+        scrcpy_exit_code,
+        emulator: emulator?,
+    })
+}
+
+fn scrcpy_path_code(status: &Result<std::process::ExitStatus, std::io::Error>) -> Option<i32> {
+    status
+        .as_ref()
+        .ok()
+        .and_then(std::process::ExitStatus::code)
+}
+
+async fn boot_with_fallback<F>(
+    home: &Home,
+    options: &PlayOptions,
+    adb: &Adb,
+    emit: &mut F,
+) -> Result<(RunningEmulator, AndroidDeviceInfo), EmulatorError>
+where
+    F: FnMut(PlayEvent),
+{
+    let primary = if options.gpu == GpuMode::Auto {
+        GpuMode::Host
+    } else {
+        options.gpu
+    };
+    match boot_once(home, options, adb, primary, emit).await {
+        Ok(pair) => Ok(pair),
+        Err(first) if primary == GpuMode::Swangle => Err(first),
+        Err(first) => {
+            emit(PlayEvent::Warning(format!(
+                "{} GPU launch failed ({first}); retrying with the software-safe swangle renderer",
+                primary.label()
+            )));
+            boot_once(home, options, adb, GpuMode::Swangle, emit).await
+        }
+    }
+}
+
+async fn boot_once<F>(
+    home: &Home,
+    options: &PlayOptions,
+    adb: &Adb,
+    gpu: GpuMode,
+    emit: &mut F,
+) -> Result<(RunningEmulator, AndroidDeviceInfo), EmulatorError>
+where
+    F: FnMut(PlayEvent),
+{
+    let launch = LaunchOptions {
+        avd: options.avd.clone(),
+        headless: true,
+        gpu,
+        memory_mib: None,
+        cpus: None,
+        port: 0,
+        boot_timeout: options.boot_timeout,
+        fullscreen: false,
+    };
+    let mut running = start(home, &launch)?;
+    emit(PlayEvent::Started {
+        serial: running.serial().to_owned(),
+        pid: running.pid(),
+        log_dir: running.paths().run_dir.clone(),
+    });
+    match running.wait_for_boot(adb, options.boot_timeout).await {
+        Ok(info) => Ok((running, info)),
+        Err(error) => {
+            let _ = running.shutdown(adb).await;
+            Err(error)
+        }
+    }
+}
+
+/// Find scrcpy on `PATH`.
+pub fn find_scrcpy() -> Result<ScrcpyInstallation, EmulatorError> {
+    let path = find_on_path("scrcpy").ok_or(EmulatorError::ScrcpyMissing)?;
+    probe_scrcpy(path)
+}
+
+/// Find the best scrcpy installation in the project runtime or on `PATH`.
+///
+/// Project-local copies are installed by `provision::scrcpy`; a system scrcpy
+/// is still accepted, and the highest major version wins.
+pub fn find_scrcpy_in(home: &Home) -> Result<ScrcpyInstallation, EmulatorError> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("BEDROCKDROID_SCRCPY") {
+        candidates.push(PathBuf::from(path));
+    }
+
+    let runtime = home.runtime_dir().join("scrcpy");
+    for candidate in path_candidates(&runtime, "scrcpy") {
+        if candidate.is_file() {
+            candidates.push(candidate);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&runtime) {
+        for entry in entries.flatten() {
+            for candidate in path_candidates(&entry.path(), "scrcpy") {
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    if let Some(path) = find_on_path("scrcpy") {
+        candidates.push(path);
+    }
+
+    let mut best: Option<ScrcpyInstallation> = None;
+    let mut first_error: Option<EmulatorError> = None;
+    for candidate in candidates {
+        match probe_scrcpy(candidate) {
+            Ok(found) => {
+                if best
+                    .as_ref()
+                    .is_none_or(|current| found.major > current.major)
+                {
+                    best = Some(found);
+                }
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    best.ok_or_else(|| first_error.unwrap_or(EmulatorError::ScrcpyMissing))
+}
+
+fn probe_scrcpy(path: PathBuf) -> Result<ScrcpyInstallation, EmulatorError> {
+    let output = std::process::Command::new(&path)
+        .arg("--version")
+        .output()
+        .map_err(|error| EmulatorError::ScrcpyProbe {
+            path: path.clone(),
+            details: error.to_string(),
+        })?;
+    if !output.status.success() {
+        return Err(EmulatorError::ScrcpyProbe {
+            path: path.clone(),
+            details: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let major = parse_scrcpy_version(&combined)
+        .0
+        .ok_or_else(|| EmulatorError::ScrcpyProbe {
+            path: path.clone(),
+            details: "version output did not contain a scrcpy version".to_owned(),
+        })?;
+    Ok(ScrcpyInstallation { path, major })
+}
+
+/// Parse `scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>` output.
+#[must_use]
+pub fn parse_scrcpy_version(output: &str) -> (Option<u32>, String) {
+    for line in output.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("scrcpy ") else {
+            continue;
+        };
+        let version = rest.split_whitespace().next().unwrap_or_default();
+        let major = version
+            .trim_start_matches('v')
+            .split('.')
+            .next()
+            .and_then(|value| value.parse::<u32>().ok());
+        return (major, version.to_owned());
+    }
+    (None, String::new())
+}
+
+/// Build the scrcpy argv vector. UHID keyboard and mouse input requires scrcpy
+/// 2.x, and the gamepad flag only exists in scrcpy 3.x. Audio is disabled
+/// because the AVD is created with `hw.audioOutput=no` and the emulator runs
+/// with `-no-audio`. Video follows the selected quality preset so the guest
+/// encoder does not compete with the game for vCPU time.
+#[must_use]
+pub fn build_scrcpy_args(
+    serial: &str,
+    scrcpy_major: u32,
+    fullscreen: bool,
+    quality: ScrcpyQuality,
+) -> Vec<String> {
+    let mut args = vec![
+        "-s".to_owned(),
+        serial.to_owned(),
+        "--no-audio".to_owned(),
+        format!("--max-size={}", quality.max_size()),
+        format!("--max-fps={}", quality.max_fps()),
+        format!("--video-bit-rate={}", quality.bit_rate()),
+        // Clipboard sync and hover motion are pure overhead for a game.
+        "--no-clipboard-autosync".to_owned(),
+        "--stay-awake".to_owned(),
+    ];
+    if scrcpy_major >= 2 {
+        // 2.0 renamed the codec and buffer options; older clients reject the
+        // new spelling outright.
+        args.push("--video-codec=h264".to_owned());
+        // Keep the decoder queue empty. Any positive buffer adds latency
+        // without improving throughput on a local ADB connection.
+        args.push("--video-buffer=0".to_owned());
+    }
+    if fullscreen {
+        args.push("--fullscreen".to_owned());
+    }
+    if scrcpy_major >= 2 {
+        args.push("--keyboard=uhid".to_owned());
+        args.push("--mouse=uhid".to_owned());
+    }
+    if scrcpy_major >= 3 {
+        args.push("--gamepad=uhid".to_owned());
+    }
+    args
+}
+
+fn apply_scrcpy_environment(home: &Home, adb: &Adb, command: &mut Command) {
+    command
+        .env("ADB", adb.path())
+        .env(
+            "ANDROID_ADB_SERVER_PORT",
+            home.adb_server_port().to_string(),
+        )
+        .env("HOME", home.android_home())
+        .env("USERPROFILE", home.android_home())
+        .env("ANDROID_USER_HOME", home.android_user_home())
+        .env("TMPDIR", home.tmp_dir())
+        .env("TMP", home.tmp_dir())
+        .env("TEMP", home.tmp_dir());
+}
+
+fn scrcpy_version_string(major: u32) -> String {
+    format!("{major}.x")
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        for candidate in path_candidates(&directory, name) {
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn path_candidates(directory: &Path, name: &str) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut candidates = vec![directory.join(format!("{name}.exe"))];
+        if let Some(extensions) = std::env::var_os("PATHEXT") {
+            for extension in extensions.to_string_lossy().split(';') {
+                let extension = extension.trim_start_matches('.');
+                if !extension.is_empty() {
+                    candidates.push(directory.join(format!("{name}.{extension}")));
+                }
+            }
+        }
+        candidates
+    }
+    #[cfg(not(windows))]
+    {
+        vec![directory.join(name)]
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// The install command printed when scrcpy is missing.
+#[must_use]
+pub fn scrcpy_install_hint() -> &'static str {
+    SCRCPY_INSTALL_HINT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_scrcpy_3_version() {
+        let (major, version) =
+            parse_scrcpy_version("scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>\n");
+        assert_eq!(major, Some(3));
+        assert_eq!(version, "3.3.1");
+    }
+
+    #[test]
+    fn parses_scrcpy_2_version() {
+        let (major, version) = parse_scrcpy_version("scrcpy 2.4\n");
+        assert_eq!(major, Some(2));
+        assert_eq!(version, "2.4");
+    }
+
+    #[test]
+    fn rejects_unknown_version_output() {
+        assert_eq!(parse_scrcpy_version("not scrcpy\n"), (None, String::new()));
+    }
+
+    #[test]
+    fn builds_scrcpy_args_for_modern_guest() {
+        let args = build_scrcpy_args("emulator-5554", 3, true, ScrcpyQuality::Balanced);
+        assert_eq!(
+            args,
+            [
+                "-s",
+                "emulator-5554",
+                "--no-audio",
+                "--max-size=1280",
+                "--max-fps=60",
+                "--video-bit-rate=12000000",
+                "--no-clipboard-autosync",
+                "--stay-awake",
+                "--video-codec=h264",
+                "--video-buffer=0",
+                "--fullscreen",
+                "--keyboard=uhid",
+                "--mouse=uhid",
+                "--gamepad=uhid",
+            ]
+        );
+    }
+
+    #[test]
+    fn quality_presets_control_size_frame_rate_and_bitrate() {
+        let performance = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Performance);
+        assert!(performance.iter().any(|arg| arg == "--max-size=960"));
+        assert!(performance.iter().any(|arg| arg == "--max-fps=30"));
+        assert!(
+            performance
+                .iter()
+                .any(|arg| arg == "--video-bit-rate=6000000")
+        );
+
+        let balanced = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Balanced);
+        assert!(balanced.iter().any(|arg| arg == "--max-size=1280"));
+        assert!(
+            balanced
+                .iter()
+                .any(|arg| arg == "--video-bit-rate=12000000")
+        );
+
+        let high = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::High);
+        assert!(high.iter().any(|arg| arg == "--max-size=1920"));
+        assert!(high.iter().any(|arg| arg == "--max-fps=60"));
+        assert!(high.iter().any(|arg| arg == "--video-bit-rate=32000000"));
+
+        let ultra = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Ultra);
+        assert!(ultra.iter().any(|arg| arg == "--max-size=2560"));
+        assert!(ultra.iter().any(|arg| arg == "--max-fps=60"));
+        assert!(ultra.iter().any(|arg| arg == "--video-bit-rate=48000000"));
+    }
+
+    #[test]
+    fn quality_presets_cap_the_guest_panel() {
+        assert_eq!(ScrcpyQuality::Performance.panel_cap(), (1280, 800));
+        assert_eq!(ScrcpyQuality::Balanced.panel_cap(), (1920, 1080));
+        assert_eq!(ScrcpyQuality::High.panel_cap(), (1920, 1080));
+        assert_eq!(ScrcpyQuality::Ultra.panel_cap(), (2560, 1600));
+    }
+
+    #[test]
+    fn omits_fullscreen_when_disabled() {
+        let args = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Balanced);
+        assert!(!args.iter().any(|arg| arg == "--fullscreen"));
+        assert!(args.iter().any(|arg| arg == "--keyboard=uhid"));
+        assert!(args.iter().any(|arg| arg == "--gamepad=uhid"));
+    }
+
+    #[test]
+    fn omits_gamepad_for_scrcpy_2() {
+        let args = build_scrcpy_args("emulator-5554", 2, true, ScrcpyQuality::Balanced);
+        assert!(args.iter().any(|arg| arg == "--keyboard=uhid"));
+        assert!(args.iter().any(|arg| arg == "--mouse=uhid"));
+        assert!(!args.iter().any(|arg| arg == "--gamepad=uhid"));
+    }
+
+    #[test]
+    fn omits_uhid_for_scrcpy_1() {
+        let args = build_scrcpy_args("emulator-5554", 1, true, ScrcpyQuality::Balanced);
+        assert!(!args.iter().any(|arg| arg.contains("=uhid")));
+        assert!(!args.iter().any(|arg| arg == "--video-codec=h264"));
+        assert!(!args.iter().any(|arg| arg == "--video-buffer=0"));
+        assert!(args.iter().any(|arg| arg == "--no-clipboard-autosync"));
+    }
+
+    #[test]
+    fn always_disables_audio() {
+        for major in 1..=3 {
+            let args = build_scrcpy_args("emulator-5554", major, true, ScrcpyQuality::Balanced);
+            assert!(args.iter().any(|arg| arg == "--no-audio"));
+        }
+    }
+
+    #[test]
+    fn exposes_the_fedora_install_hint() {
+        assert_eq!(scrcpy_install_hint(), "sudo dnf install scrcpy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_project_local_scrcpy() {
+        use bd_home::{AndroidEnvironment, Home};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("bd-scrcpy-find-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let home = Home::resolve(
+            Some(&root.join("project")),
+            &root,
+            &AndroidEnvironment::empty(),
+        )
+        .expect("home");
+        let directory = home.runtime_dir().join("scrcpy").join("99.0.0");
+        std::fs::create_dir_all(&directory).expect("scrcpy directory");
+        let script = directory.join("scrcpy");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'scrcpy 99.0.0 <https://github.com/Genymobile/scrcpy>'\n",
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+
+        let found = find_scrcpy_in(&home).expect("project scrcpy");
+        assert_eq!(found.major, 99);
+        assert_eq!(found.path, script);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

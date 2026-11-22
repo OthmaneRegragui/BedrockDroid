@@ -1,0 +1,23 @@
+[package]
+name = "emulator-android"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Project-local Android Emulator discovery, AVD management, and lifecycle"
+
+[lints]
+workspace = true
+
+[dependencies]
+android-adb = { path = "../../models/android-adb" }
+bd-home = { path = "../../models/bd-home" }
+platform = { path = "../../models/platform" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }

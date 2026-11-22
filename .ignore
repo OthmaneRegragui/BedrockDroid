@@ -1,0 +1,5 @@
+/target/
+/bedrockdroid-code.txt
+/.bedrockdroid/
+*.log
+**/*.rs.bk

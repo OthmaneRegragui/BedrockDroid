@@ -1,0 +1,18 @@
+[package]
+name = "app-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+android-adb = { path = "../../models/android-adb" }
+bd-home = { path = "../../models/bd-home" }
+emulator-qemu = { path = "../../models/emulator-qemu" }
+platform = { path = "../../models/platform" }
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true

@@ -1,0 +1,29 @@
+[package]
+name = "bdgui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "bdgui"
+path = "src/main.rs"
+
+[dependencies]
+android-adb = { path = "../../models/android-adb" }
+bd-home = { path = "../../models/bd-home" }
+eframe = { version = "0.37", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+emulator-android = { path = "../../controllers/emulator-android" }
+provision = { path = "../../controllers/provision" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

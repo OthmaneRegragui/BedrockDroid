@@ -1,0 +1,307 @@
+//! Host platform and virtualization detection.
+//!
+//! This crate reports facts about the *host* only. It never assumes that a
+//! reported facility is usable by a particular emulator backend.
+
+mod display;
+pub mod process;
+
+pub use display::{
+    DisplayError, DisplayInfo, DisplaySource, UNKNOWN_REFRESH_HZ, detect_primary_display,
+    parse_mutter_state, parse_wlr_randr, parse_xrandr,
+};
+pub use process::{CLOCK_TICKS_PER_SECOND, ProcessInfo, process_tree, sample_processes};
+
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsFamily {
+    Linux,
+    Windows,
+    Macos,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuArch {
+    X86_64,
+    Aarch64,
+    X86,
+    Arm,
+    Other,
+}
+
+impl CpuArch {
+    #[must_use]
+    pub fn from_raw(raw: &str) -> Self {
+        match raw {
+            "x86_64" | "amd64" => Self::X86_64,
+            "aarch64" | "arm64" => Self::Aarch64,
+            "x86" | "i686" | "i386" => Self::X86,
+            "arm" | "armv7" => Self::Arm,
+            _ => Self::Other,
+        }
+    }
+
+    /// Name of the matching `qemu-system-*` executable, if QEMU uses one.
+    #[must_use]
+    pub fn qemu_system_executable(self) -> Option<&'static str> {
+        match self {
+            Self::X86_64 => Some("qemu-system-x86_64"),
+            Self::Aarch64 => Some("qemu-system-aarch64"),
+            Self::X86 => Some("qemu-system-i386"),
+            Self::Arm => Some("qemu-system-arm"),
+            Self::Other => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualizationStatus {
+    /// The host facility exists and passed the checks available to this build.
+    Available,
+    /// A concrete blocker was observed.
+    Unavailable,
+    /// This build cannot determine the answer. Never treat this as support.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VirtualizationProbe {
+    /// Expected QEMU accelerator name, for example `kvm`, `whpx`, or `hvf`.
+    pub expected_accel: Option<&'static str>,
+    pub status: VirtualizationStatus,
+    pub evidence: Vec<String>,
+    pub blockers: Vec<String>,
+}
+
+impl VirtualizationProbe {
+    // Used by the macOS/Windows probes; Linux reports concrete evidence instead.
+    #[allow(dead_code)]
+    fn unknown(accel: Option<&'static str>, reason: impl Into<String>) -> Self {
+        Self {
+            expected_accel: accel,
+            status: VirtualizationStatus::Unknown,
+            evidence: Vec::new(),
+            blockers: vec![reason.into()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostInfo {
+    pub os: OsFamily,
+    pub os_name: String,
+    pub arch: CpuArch,
+    pub arch_raw: String,
+    pub virtualization: VirtualizationProbe,
+}
+
+/// Probe the host without changing its state.
+#[must_use]
+pub fn probe_host() -> HostInfo {
+    let arch_raw = std::env::consts::ARCH.to_owned();
+    HostInfo {
+        os: current_os(),
+        os_name: os_name(),
+        arch: CpuArch::from_raw(&arch_raw),
+        arch_raw,
+        virtualization: probe_virtualization(),
+    }
+}
+
+fn current_os() -> OsFamily {
+    match std::env::consts::OS {
+        "linux" => OsFamily::Linux,
+        "windows" => OsFamily::Windows,
+        "macos" => OsFamily::Macos,
+        _ => OsFamily::Other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn os_name() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|contents| {
+            contents.lines().find_map(|line| {
+                line.strip_prefix("PRETTY_NAME=")
+                    .map(|value| value.trim_matches('"').to_owned())
+            })
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "Linux".to_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn os_name() -> String {
+    "Windows".to_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn os_name() -> String {
+    "macOS".to_owned()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn os_name() -> String {
+    std::env::consts::OS.to_owned()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_virtualization() -> VirtualizationProbe {
+    use std::os::unix::fs::FileTypeExt;
+
+    const KVM: &str = "/dev/kvm";
+    let mut evidence = Vec::new();
+    let mut blockers = Vec::new();
+
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    match linux_cpu_vendor_extension(&cpu) {
+        Some(extension) => {
+            evidence.push(format!("CPU exposes hardware virtualization ({extension})"));
+        }
+        None => blockers.push(
+            "CPU virtualization extension (vmx/svm) was not reported in /proc/cpuinfo".to_owned(),
+        ),
+    }
+
+    match std::fs::metadata(KVM) {
+        Ok(metadata) if metadata.file_type().is_char_device() => {
+            evidence.push(format!("{KVM} exists and is a character device"));
+            match std::fs::OpenOptions::new().read(true).write(true).open(KVM) {
+                Ok(_) => evidence.push(format!("{KVM} can be opened read/write")),
+                Err(err) => blockers.push(format!("{KVM} exists but cannot be opened: {err}")),
+            }
+        }
+        Ok(_) => blockers.push(format!("{KVM} exists but is not a character device")),
+        Err(err) => blockers.push(format!("{KVM} is not available: {err}")),
+    }
+
+    VirtualizationProbe {
+        expected_accel: Some("kvm"),
+        status: if blockers.is_empty() {
+            VirtualizationStatus::Available
+        } else {
+            VirtualizationStatus::Unavailable
+        },
+        evidence,
+        blockers,
+    }
+}
+
+/// Finds AMD-V (`svm`) or Intel VT-x (`vmx`) in `/proc/cpuinfo`.
+#[cfg(target_os = "linux")]
+fn linux_cpu_vendor_extension(cpuinfo: &str) -> Option<&'static str> {
+    for line in cpuinfo.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() != "flags" {
+            continue;
+        }
+        let flags: Vec<&str> = value.split_whitespace().collect();
+        if flags.contains(&"svm") {
+            return Some("AMD-V/svm");
+        }
+        if flags.contains(&"vmx") {
+            return Some("Intel VT-x/vmx");
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn probe_virtualization() -> VirtualizationProbe {
+    let output = std::process::Command::new("sysctl")
+        .args(["-n", "kern.hv_support"])
+        .output();
+
+    match output {
+        Ok(output) if output.status.success() => {
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if value == "1" {
+                VirtualizationProbe {
+                    expected_accel: Some("hvf"),
+                    status: VirtualizationStatus::Available,
+                    evidence: vec!["sysctl kern.hv_support = 1".to_owned()],
+                    blockers: Vec::new(),
+                }
+            } else {
+                VirtualizationProbe {
+                    expected_accel: Some("hvf"),
+                    status: VirtualizationStatus::Unavailable,
+                    evidence: vec![format!("sysctl kern.hv_support = {value}")],
+                    blockers: vec!["Hypervisor.framework is not reported as supported".to_owned()],
+                }
+            }
+        }
+        Ok(output) => VirtualizationProbe::unknown(
+            Some("hvf"),
+            format!(
+                "could not read kern.hv_support: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ),
+        Err(err) => {
+            VirtualizationProbe::unknown(Some("hvf"), format!("could not run sysctl: {err}"))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn probe_virtualization() -> VirtualizationProbe {
+    VirtualizationProbe::unknown(
+        Some("whpx"),
+        "WHPX detection is not implemented in this build; enable Windows Hypervisor Platform manually and treat this host as untested",
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn probe_virtualization() -> VirtualizationProbe {
+    VirtualizationProbe::unknown(
+        None,
+        "virtualization detection is not implemented for this OS",
+    )
+}
+
+/// Returns whether a path is an existing regular file, without following
+/// unusual file types.
+#[must_use]
+pub fn is_regular_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_known_architectures() {
+        assert_eq!(CpuArch::from_raw("x86_64"), CpuArch::X86_64);
+        assert_eq!(CpuArch::from_raw("arm64"), CpuArch::Aarch64);
+        assert_eq!(CpuArch::from_raw("riscv64"), CpuArch::Other);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_amd_and_intel_extensions() {
+        let amd = "processor\t: 0\nflags\t\t: fpu svm sse2\n";
+        let intel = "processor\t: 0\nflags\t\t: fpu vmx sse2\n";
+        let none = "processor\t: 0\nflags\t\t: fpu sse2\n";
+        assert_eq!(linux_cpu_vendor_extension(amd), Some("AMD-V/svm"));
+        assert_eq!(linux_cpu_vendor_extension(intel), Some("Intel VT-x/vmx"));
+        assert_eq!(linux_cpu_vendor_extension(none), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ignores_non_flag_lines() {
+        let cpuinfo = "model name: svm\nflags\t\t: fpu sse2\n";
+        assert_eq!(linux_cpu_vendor_extension(cpuinfo), None);
+    }
+}

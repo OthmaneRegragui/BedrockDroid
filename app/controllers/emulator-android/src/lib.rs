@@ -1,0 +1,66 @@
+//! Project-local Android Emulator discovery, AVD management, and lifecycle.
+//!
+//! The official Android Emulator is an SDK component, not system QEMU. This
+//! crate keeps its AVDs, configuration, logs, and ADB registration inside the
+//! BedrockDroid home. It never searches `~/.android`, an Android Studio SDK, or
+//! `PATH`.
+
+mod avd;
+mod environment;
+mod error;
+mod fs;
+mod gaming;
+mod launch;
+mod play;
+mod resolution;
+mod usage;
+#[cfg(target_os = "linux")]
+mod x11;
+
+#[cfg(test)]
+mod tests;
+
+pub use avd::{
+    Avd, AvdSpec, AvdSummary, GpuMode, create_avd, delete_avd, list_avds, set_avd_launch_params,
+    set_avd_resolution, update_avd,
+};
+pub use environment::{
+    EmulatorEnvironment, EmulatorInstallation, EmulatorManifest, discover,
+    ensure_sdk_platform_tools, parse_version_output, probe_version,
+};
+pub use error::EmulatorError;
+pub use gaming::{
+    FullscreenWatcher, GamingHotkey, GamingModeState, HotkeyWatcher, capture_pointer,
+    release_pointer_capture, set_fullscreen, set_gaming_mode,
+};
+pub use launch::{
+    EmulatorExit, EmulatorRunPaths, LaunchOptions, RunningEmulator, isolated_adb, start,
+    terminate_process,
+};
+pub use play::{
+    PlayEvent, PlayOptions, PlayReport, ScrcpyInstallation, ScrcpyQuality, build_scrcpy_args,
+    find_scrcpy, find_scrcpy_in, parse_scrcpy_version, play, scrcpy_install_hint,
+};
+pub use resolution::{
+    DEFAULT_MAX_HEIGHT, DEFAULT_MAX_WIDTH, ResolutionChoice, ResolutionPlan, density_for,
+    fit_preserving_aspect, orient_panel, parse_max_resolution, parse_resolution_arg,
+    resolve as resolve_resolution,
+};
+pub use usage::{AvdUsage, UsageMonitor};
+
+#[cfg(windows)]
+pub const EXECUTABLE_NAME: &str = "emulator.exe";
+#[cfg(not(windows))]
+pub const EXECUTABLE_NAME: &str = "emulator";
+
+pub const DEFAULT_MEMORY_MIB: u32 = 2048;
+pub const DEFAULT_CPUS: u8 = 2;
+pub const DEFAULT_WIDTH: u32 = 1080;
+pub const DEFAULT_HEIGHT: u32 = 1920;
+pub const DEFAULT_DENSITY: u32 = 240;
+pub const DEFAULT_DISK_GIB: u32 = 6;
+pub const DEFAULT_BOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+/// Android package launched by the GUI Play action and stored by new AVDs.
+pub const MINECRAFT_PACKAGE: &str = "com.mojang.minecraftpe";
+pub const MIN_PORT: u16 = 5554;
+pub const MAX_PORT: u16 = 5584;

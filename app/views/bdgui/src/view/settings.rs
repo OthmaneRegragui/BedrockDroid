@@ -1,0 +1,435 @@
+//! Settings page: component setup, launcher preferences, and image catalog.
+
+use super::theme::{DANGER, MUTED, OK, TEXT, WARNING, card, section_heading};
+use super::widgets::{badge, component_row, primary_button};
+use crate::model::{BedrockGui, Component};
+use eframe::egui;
+use emulator_android::{GpuMode, ScrcpyQuality};
+use provision::android::AndroidImage;
+
+impl BedrockGui {
+    fn draw_components(&mut self, ui: &mut egui::Ui) {
+        let adb = self.status.adb;
+        let emulator = self.status.emulator;
+        let image_count = self.status.images.len();
+        let image_ready = image_count > 0;
+        let image_detail = if image_count == 0 {
+            "None installed".to_owned()
+        } else {
+            format!("{image_count} installed")
+        };
+        let emulator_revision = self.status.emulator_revision.clone();
+        let busy = self.busy.is_some() || self.catalog_loading;
+
+        card(ui, |ui| {
+            section_heading(
+                ui,
+                "Official components",
+                "Downloaded from Google only after you accept each license.",
+            );
+            ui.add_space(6.0);
+            component_row(
+                ui,
+                "Android platform-tools (ADB)",
+                adb,
+                None,
+                (!adb && !busy).then_some(Component::Adb),
+                |component| self.start_install(component),
+            );
+            component_row(
+                ui,
+                "Android Emulator",
+                emulator,
+                emulator_revision.as_deref(),
+                (!emulator && !busy).then_some(Component::Emulator),
+                |component| self.start_install(component),
+            );
+            component_row(
+                ui,
+                "Android system images",
+                image_ready,
+                Some(&image_detail),
+                None,
+                |_| {},
+            );
+            ui.horizontal(|ui| {
+                let (status, color) = match self.status.scrcpy_major {
+                    Some(3..) => ("Ready", OK),
+                    Some(_) => ("Mouse + keyboard only", WARNING),
+                    None => ("Downloads on Play", MUTED),
+                };
+                badge(ui, status, color);
+                ui.label(egui::RichText::new("scrcpy input bridge").color(TEXT));
+                let detail = match self.status.scrcpy_major {
+                    Some(major) => format!("scrcpy {major}.x in the project runtime or on PATH"),
+                    None => "scrcpy is downloaded automatically on first Play".to_owned(),
+                };
+                ui.label(egui::RichText::new(detail).small().color(MUTED));
+            });
+
+            ui.add_space(10.0);
+            let setup_label = if self.status.all_ready() {
+                "All components installed"
+            } else {
+                "Download and set up everything"
+            };
+            if ui
+                .add_enabled(
+                    !busy && !self.status.all_ready(),
+                    primary_button(setup_label),
+                )
+                .clicked()
+            {
+                self.start_setup_all();
+            }
+        });
+    }
+
+    pub(super) fn draw_settings_page(&mut self, ui: &mut egui::Ui) {
+        if self.catalog.is_none() && self.catalog_error.is_none() && !self.catalog_loading {
+            self.load_catalog();
+        }
+        self.draw_components(ui);
+        ui.add_space(14.0);
+        self.draw_launcher_settings(ui);
+        ui.add_space(14.0);
+        self.draw_system_images(ui);
+        ui.add_space(14.0);
+        card(ui, |ui| {
+            section_heading(
+                ui,
+                "Project home",
+                "Every download, AVD, and log stays inside this directory.",
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(self.home.root().display().to_string())
+                    .monospace()
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Existing Android Studio SDK, AVD, and ADB installations are never selected or modified.",
+                )
+                .small()
+                .color(MUTED),
+            );
+        });
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn draw_launcher_settings(&mut self, ui: &mut egui::Ui) {
+        let mut gpu_changed = false;
+        let mut fullscreen_changed = false;
+        let mut input_changed = false;
+        let mut quality_changed = false;
+        let mut commit = false;
+        let selected_gpu = self.settings.gpu;
+        let selected_quality = self.settings.scrcpy_quality;
+
+        card(ui, |ui| {
+            section_heading(
+                ui,
+                "Emulator graphics",
+                "The renderer applies to every launch. Play always starts Minecraft.",
+            );
+            ui.add_space(6.0);
+            egui::Grid::new("launcher-settings-grid")
+                .num_columns(2)
+                .spacing([18.0, 9.0])
+                .show(ui, |ui| {
+                    ui.label("Graphics renderer");
+                    egui::ComboBox::from_id_salt("launcher-gpu")
+                        .width(320.0)
+                        .selected_text(selected_gpu.label())
+                        .show_ui(ui, |ui| {
+                            for mode in GpuMode::ALL {
+                                if ui
+                                    .selectable_value(&mut self.settings.gpu, mode, mode.label())
+                                    .changed()
+                                {
+                                    gpu_changed = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Window");
+                    fullscreen_changed = ui
+                        .checkbox(
+                            &mut self.settings.fullscreen,
+                            "Start fullscreen and match the monitor",
+                        )
+                        .changed();
+                    ui.end_row();
+
+                    ui.label("Host input");
+                    input_changed = ui
+                        .checkbox(
+                            &mut self.settings.input_integration,
+                            "Auto-integrate mouse, keyboard, and gamepad",
+                        )
+                        .changed();
+                    ui.end_row();
+
+                    ui.label("scrcpy quality");
+                    egui::ComboBox::from_id_salt("launcher-scrcpy-quality")
+                        .width(320.0)
+                        .selected_text(selected_quality.label())
+                        .show_ui(ui, |ui| {
+                            for quality in ScrcpyQuality::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.settings.scrcpy_quality,
+                                        quality,
+                                        quality.label(),
+                                    )
+                                    .changed()
+                                {
+                                    quality_changed = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(self.settings.gpu.description())
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Vulkan is used through the host GPU, Lavapipe, and SwiftShader paths; select Host GPU for hardware Vulkan.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(self.settings.scrcpy_quality.description())
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Fullscreen applies to the scrcpy play window, or to the emulator window in fallback mode. In integrated mode the guest panel is resized to the monitor aspect ratio and capped by the selected quality preset (Performance 1280x800, Balanced/High 1920x1080, Ultra 2560x1600). Use the host window manager to leave fullscreen.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Play pins Minecraft to the screen: the status bar is blanked, notifications and heads-up alerts are hidden, the shade cannot open, and Home, Recents, and Back are disabled. Android's long-press Back+Recents escape still works. Launch Android without Minecraft to keep the normal system bars.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Automatic input integration boots Android headless and opens scrcpy fullscreen, forwarding the host mouse, keyboard, and gamepad as UHID devices. scrcpy is downloaded into the project runtime on first Play; a system scrcpy on PATH is also used. scrcpy 3 or newer adds gamepad forwarding; without it, the launcher falls back to the emulator window and turns on pointer capture automatically.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(8.0);
+            if ui.button("Save settings").clicked() {
+                commit = true;
+            }
+        });
+
+        if gpu_changed || fullscreen_changed || input_changed || quality_changed || commit {
+            self.save_settings();
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn draw_system_images(&mut self, ui: &mut egui::Ui) {
+        let busy = self.busy.is_some();
+        let installed = self.status.images.clone();
+        let installed_error = self.status.images_error.clone();
+        let loading = self.catalog_loading;
+        let catalog_error = self.catalog_error.clone();
+        let catalog = self.catalog.as_deref();
+        let catalog_len = catalog.map_or(0, <[AndroidImage]>::len);
+        let mut choice = self
+            .catalog_choice
+            .unwrap_or(0)
+            .min(catalog_len.saturating_sub(1));
+        let mut install: Option<AndroidImage> = None;
+        let mut reload = false;
+
+        card(ui, |ui| {
+            section_heading(
+                ui,
+                "Google Play system images",
+                "Download official images from Google. Installed images become available in New installation.",
+            );
+            ui.add_space(6.0);
+
+            if installed.is_empty() {
+                if let Some(error) = &installed_error {
+                    ui.label(
+                        egui::RichText::new(format!("Could not read installed images: {error}"))
+                            .small()
+                            .color(DANGER),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("No system images are installed yet.")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+            } else {
+                for image in &installed {
+                    ui.horizontal(|ui| {
+                        badge(ui, "Installed", OK);
+                        ui.label(egui::RichText::new(image.label()).color(TEXT));
+                        ui.label(
+                            egui::RichText::new(format!("revision {}", image.revision))
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+                }
+            }
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("AVAILABLE FROM GOOGLE")
+                    .size(9.0)
+                    .color(MUTED),
+            );
+
+            if loading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Loading the official catalog...").color(WARNING));
+                });
+            } else if let Some(error) = &catalog_error {
+                ui.label(
+                    egui::RichText::new(format!("Could not load the catalog: {error}"))
+                        .small()
+                        .color(DANGER),
+                );
+                if ui.button("Retry catalog").clicked() {
+                    reload = true;
+                }
+            } else if let Some(images) = catalog {
+                if images.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Google publishes no images for this host ABI in the Google Play catalog.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Refresh catalog"))
+                        .clicked()
+                    {
+                        reload = true;
+                    }
+                } else {
+                    let current = &images[choice];
+                    let selected_text = format!(
+                        "Android {} · {} · {} · rev {}",
+                        current.api,
+                        current.tag.display(),
+                        current.abi,
+                        current.revision
+                    );
+                    egui::ComboBox::from_id_salt("catalog-image")
+                        .width(420.0)
+                        .selected_text(selected_text)
+                        .show_ui(ui, |ui| {
+                            for (index, image) in images.iter().enumerate() {
+                                let already_installed = installed
+                                    .iter()
+                                    .any(|entry| entry.matches(&image.api, image.tag, &image.abi));
+                                let suffix = if already_installed {
+                                    " · installed"
+                                } else {
+                                    ""
+                                };
+                                let label = format!(
+                                    "Android {} · {} · {} · rev {}{}",
+                                    image.api,
+                                    image.tag.display(),
+                                    image.abi,
+                                    image.revision,
+                                    suffix
+                                );
+                                ui.selectable_value(&mut choice, index, label);
+                            }
+                        });
+                    let current = &images[choice];
+                    let already_installed = installed
+                        .iter()
+                        .any(|entry| entry.matches(&current.api, current.tag, &current.abi));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · {} MiB download",
+                            current.display_name,
+                            current.size / (1024 * 1024)
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let label = if already_installed {
+                            "Already installed"
+                        } else {
+                            "Download selected image"
+                        };
+                        if ui
+                            .add_enabled(!busy && !already_installed, primary_button(label))
+                            .clicked()
+                        {
+                            install = Some(current.clone());
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Refresh catalog"))
+                            .clicked()
+                        {
+                            reload = true;
+                        }
+                    });
+                }
+            } else {
+                ui.label(
+                    egui::RichText::new("The official catalog has not been loaded yet.")
+                        .small()
+                        .color(MUTED),
+                );
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Load available images"))
+                    .clicked()
+                {
+                    reload = true;
+                }
+            }
+        });
+
+        if reload {
+            self.load_catalog();
+        } else if catalog_len > 0 {
+            self.catalog_choice = Some(choice);
+        }
+
+        if let Some(image) = install {
+            self.start_install_image(image);
+        }
+    }
+}

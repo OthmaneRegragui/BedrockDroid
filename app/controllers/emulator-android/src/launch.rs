@@ -1,0 +1,474 @@
+//! Emulator process launch, lifecycle, and isolated ADB access.
+
+use crate::avd::{GpuMode, align_avd_panel_orientation};
+use crate::environment::{EmulatorEnvironment, discover, ensure_sdk_platform_tools};
+use crate::error::EmulatorError;
+use crate::fs::{create_private_dir, create_private_file};
+use crate::gaming::{FullscreenWatcher, set_fullscreen};
+use crate::{MAX_PORT, MIN_PORT};
+use android_adb::{Adb, AdbIsolation, AndroidDeviceInfo};
+use bd_home::{Home, validate_name};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::process::{Child, Command};
+use tokio::time::{Instant, sleep};
+
+static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Find a project-local ADB client with private homes and server port.
+pub fn isolated_adb(home: &Home) -> Result<Adb, EmulatorError> {
+    let adb = Adb::discover_in(&home.runtime_dir())?;
+    Ok(Adb::isolated(
+        adb.path().to_path_buf(),
+        AdbIsolation {
+            home: home.android_home(),
+            user_home: home.android_user_home(),
+            tmp_dir: home.tmp_dir(),
+            server_port: home.adb_server_port(),
+        },
+    ))
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchOptions {
+    pub avd: String,
+    pub headless: bool,
+    pub gpu: GpuMode,
+    pub memory_mib: Option<u32>,
+    pub cpus: Option<u8>,
+    /// `0` selects a free even console port in 5554-5584.
+    pub port: u16,
+    pub boot_timeout: Duration,
+    /// Put the emulator window in fullscreen after Android finishes booting.
+    pub fullscreen: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmulatorRunPaths {
+    pub run_dir: PathBuf,
+    pub stdout_log: PathBuf,
+    pub stderr_log: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmulatorExit {
+    pub exit_code: Option<i32>,
+    pub exit_success: bool,
+    pub logs: EmulatorRunPaths,
+}
+
+pub struct RunningEmulator {
+    child: Option<Child>,
+    serial: String,
+    port: u16,
+    pid: u32,
+    paths: EmulatorRunPaths,
+    fullscreen: Option<FullscreenWatcher>,
+}
+
+impl RunningEmulator {
+    #[must_use]
+    pub fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    /// Put the emulator window in fullscreen and keep it there while it settles.
+    ///
+    /// Safe to call once after boot; repeated calls are no-ops while the
+    /// fullscreen keeper is active.
+    pub fn enter_fullscreen(&mut self) -> Result<bool, EmulatorError> {
+        if self.fullscreen.is_some() {
+            return Ok(true);
+        }
+        let applied = set_fullscreen(self.pid, true)?;
+        if applied {
+            self.fullscreen = Some(FullscreenWatcher::start(self.pid)?);
+        }
+        Ok(applied)
+    }
+
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    #[must_use]
+    pub fn paths(&self) -> &EmulatorRunPaths {
+        &self.paths
+    }
+
+    /// Wait through the transient `offline` state until Android reports
+    /// `sys.boot_completed=1`. An emulator crash is reported immediately with
+    /// the log path and tail.
+    pub async fn wait_for_boot(
+        &mut self,
+        adb: &Adb,
+        timeout: Duration,
+    ) -> Result<AndroidDeviceInfo, EmulatorError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(child) = self.child.as_mut()
+                && let Some(status) = child
+                    .try_wait()
+                    .map_err(|source| EmulatorError::io(&self.paths.stderr_log, source))?
+            {
+                return Err(EmulatorError::EarlyExit {
+                    status: status.to_string(),
+                    log: self.paths.stderr_log.clone(),
+                    details: log_tail(&self.paths.stderr_log),
+                });
+            }
+
+            match adb.devices().await {
+                Ok(devices) => {
+                    if let Some(device) = devices.iter().find(|device| device.serial == self.serial)
+                    {
+                        match device.state.as_str() {
+                            "device" => match adb.info(&self.serial).await {
+                                Ok(info) if info.boot_completed => return Ok(info),
+                                Ok(_) => {}
+                                Err(error) => {
+                                    tracing::debug!(%error, serial = %self.serial, "property read during boot");
+                                }
+                            },
+                            "offline" | "connecting" | "booting" => {}
+                            state => {
+                                return Err(EmulatorError::DeviceNotReady {
+                                    serial: self.serial.clone(),
+                                    state: state.to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "ADB device query during emulator boot");
+                }
+            }
+
+            if Instant::now() >= deadline {
+                return Err(EmulatorError::BootTimeout {
+                    serial: self.serial.clone(),
+                    timeout_secs: timeout.as_secs(),
+                    log: self.paths.stderr_log.clone(),
+                });
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Block until the emulator window closes (or the process exits).
+    pub async fn wait_for_exit(mut self) -> Result<EmulatorExit, EmulatorError> {
+        let mut child = self.child.take().ok_or_else(|| {
+            EmulatorError::Process("the emulator process was already reaped".to_owned())
+        })?;
+        let status = child
+            .wait()
+            .await
+            .map_err(|source| EmulatorError::io(&self.paths.stderr_log, source))?;
+        Ok(EmulatorExit {
+            exit_code: status.code(),
+            exit_success: status.success(),
+            logs: self.paths.clone(),
+        })
+    }
+
+    /// Wait until the emulator window closes or the process exits. A Ctrl-C
+    /// asks the guest to shut down through ADB before the child is reaped.
+    pub async fn wait_for_close(&mut self, adb: &Adb) -> Result<EmulatorExit, EmulatorError> {
+        let mut child = self.child.take().ok_or_else(|| {
+            EmulatorError::Process("the emulator process was already reaped".to_owned())
+        })?;
+        tokio::select! {
+            status = child.wait() => {
+                let status = status
+                    .map_err(|source| EmulatorError::io(&self.paths.stderr_log, source))?;
+                Ok(EmulatorExit {
+                    exit_code: status.code(),
+                    exit_success: status.success(),
+                    logs: self.paths.clone(),
+                })
+            }
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!(serial = %self.serial, "shutting down the Android Emulator");
+                let _ = adb.kill_emulator(&self.serial).await;
+                match tokio::time::timeout(Duration::from_secs(20), child.wait()).await {
+                    Ok(Ok(status)) => Ok(EmulatorExit {
+                        exit_code: status.code(),
+                        exit_success: status.success(),
+                        logs: self.paths.clone(),
+                    }),
+                    Ok(Err(source)) => {
+                        Err(EmulatorError::io(&self.paths.stderr_log, source))
+                    }
+                    Err(_) => {
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        Err(EmulatorError::Process(
+                            "the emulator did not exit after `adb emu kill`".to_owned(),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ask ADB to shut the emulator down, then wait briefly before killing it.
+    pub async fn shutdown(mut self, adb: &Adb) -> Result<EmulatorExit, EmulatorError> {
+        let graceful = adb.kill_emulator(&self.serial).await.is_ok();
+        let mut child = self.child.take().ok_or_else(|| {
+            EmulatorError::Process("the emulator process was already reaped".to_owned())
+        })?;
+        if !graceful {
+            // The console refused the shutdown (or ADB was already gone).
+            // Kill the emulator process now instead of waiting for a timeout.
+            // The stop request itself succeeded.
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Ok(EmulatorExit {
+                exit_code: None,
+                exit_success: true,
+                logs: self.paths.clone(),
+            });
+        }
+        let status = match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(source)) => return Err(EmulatorError::io(&self.paths.stderr_log, source)),
+            Err(_) => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                return Ok(EmulatorExit {
+                    exit_code: None,
+                    exit_success: true,
+                    logs: self.paths.clone(),
+                });
+            }
+        };
+        Ok(EmulatorExit {
+            exit_code: status.code(),
+            exit_success: status.success(),
+            logs: self.paths.clone(),
+        })
+    }
+}
+
+impl Drop for RunningEmulator {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+/// Ask an emulator process to terminate when its console refused a clean
+/// shutdown. The PID is the emulator child recorded by the launcher.
+pub fn terminate_process(pid: u32) -> Result<(), EmulatorError> {
+    if pid == 0 {
+        return Err(EmulatorError::Invalid(
+            "cannot terminate an emulator with PID 0".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(pid.to_string())
+        .status();
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .arg("/PID")
+        .arg(pid.to_string())
+        .args(["/T", "/F"])
+        .status();
+    #[cfg(not(any(unix, windows)))]
+    let status: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "process termination is not implemented on this platform",
+    ));
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(EmulatorError::Process(format!(
+            "could not terminate emulator PID {pid}: {status}"
+        ))),
+        Err(source) => Err(EmulatorError::Process(format!(
+            "could not run the process terminator for PID {pid}: {source}"
+        ))),
+    }
+}
+
+/// Start the official emulator with project-local state and logs.
+pub fn start(home: &Home, options: &LaunchOptions) -> Result<RunningEmulator, EmulatorError> {
+    home.ensure_layout()?;
+    validate_name("AVD", &options.avd)?;
+    if !avd_exists(home, &options.avd) {
+        return Err(EmulatorError::AvdNotFound {
+            name: options.avd.clone(),
+            root: home.avd_dir(),
+        });
+    }
+    align_avd_panel_orientation(home, &options.avd)?;
+    if let Some(memory) = options.memory_mib
+        && !(256..=131_072).contains(&memory)
+    {
+        return Err(EmulatorError::Invalid(
+            "memory must be between 256 and 131072 MiB".to_owned(),
+        ));
+    }
+    if let Some(cpus) = options.cpus
+        && !(1..=64).contains(&cpus)
+    {
+        return Err(EmulatorError::Invalid(
+            "vCPU count must be between 1 and 64".to_owned(),
+        ));
+    }
+    ensure_sdk_platform_tools(home)?;
+    let installation = discover(home)?;
+    let port = if options.port == 0 {
+        find_free_port()?
+    } else {
+        validate_port(options.port)?
+    };
+    let paths = create_run_paths(home, &options.avd)?;
+    // Headless auto-selection has chosen a crashing Vulkan path on this host;
+    // keep headless sessions on the conservative software renderer.
+    let gpu = if options.headless && options.gpu == GpuMode::Auto {
+        GpuMode::Swangle
+    } else {
+        options.gpu
+    };
+
+    let mut command = Command::new(&installation.executable);
+    command
+        .arg("-avd")
+        .arg(&options.avd)
+        .arg("-port")
+        .arg(port.to_string())
+        .arg("-no-snapshot")
+        .arg("-no-audio")
+        .arg("-no-boot-anim")
+        .arg("-netfast")
+        .arg("-accel")
+        .arg("on")
+        .arg("-gpu")
+        .arg(gpu.id())
+        .arg("-no-metrics")
+        .arg("-camera-back")
+        .arg("none")
+        .arg("-camera-front")
+        .arg("none")
+        .arg("-verbose");
+    if options.headless {
+        command.arg("-no-window");
+    }
+    if let Some(memory) = options.memory_mib {
+        command.arg("-memory").arg(memory.to_string());
+    }
+    if let Some(cpus) = options.cpus {
+        command.arg("-cores").arg(cpus.to_string());
+    }
+
+    let stdout = create_private_file(&paths.stdout_log)?;
+    let stderr = create_private_file(&paths.stderr_log)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .kill_on_drop(true);
+    EmulatorEnvironment::new(home, !options.headless).apply(&mut command);
+
+    tracing::info!(
+        executable = %installation.executable.display(),
+        avd = %options.avd,
+        serial = %format!("emulator-{port}"),
+        gpu = gpu.id(),
+        headless = options.headless,
+        fullscreen = options.fullscreen,
+        logs = %paths.run_dir.display(),
+        "starting Android Emulator"
+    );
+
+    let child = command.spawn().map_err(|error| {
+        EmulatorError::Process(format!(
+            "{} ({error}); see {}",
+            installation.executable.display(),
+            paths.stderr_log.display()
+        ))
+    })?;
+    let pid = child.id().unwrap_or_default();
+
+    Ok(RunningEmulator {
+        child: Some(child),
+        serial: format!("emulator-{port}"),
+        port,
+        pid,
+        paths,
+        fullscreen: None,
+    })
+}
+
+fn avd_exists(home: &Home, name: &str) -> bool {
+    validate_name("AVD", name).is_ok()
+        && home.avd_dir().join(format!("{name}.ini")).is_file()
+        && home.avd_dir().join(format!("{name}.avd")).is_dir()
+}
+
+pub(crate) fn validate_port(port: u16) -> Result<u16, EmulatorError> {
+    if !(MIN_PORT..=MAX_PORT).contains(&port) || !port.is_multiple_of(2) {
+        return Err(EmulatorError::Invalid(format!(
+            "emulator console port must be an even number between {MIN_PORT} and {MAX_PORT}"
+        )));
+    }
+    Ok(port)
+}
+
+pub(crate) fn find_free_port() -> Result<u16, EmulatorError> {
+    for port in (MIN_PORT..=MAX_PORT).step_by(2) {
+        let console = std::net::TcpListener::bind(("127.0.0.1", port));
+        let adb = std::net::TcpListener::bind(("127.0.0.1", port + 1));
+        if console.is_ok() && adb.is_ok() {
+            return Ok(port);
+        }
+    }
+    Err(EmulatorError::Invalid(format!(
+        "no free Android Emulator console/ADB port pair was found in {MIN_PORT}-{MAX_PORT}"
+    )))
+}
+
+fn create_run_paths(home: &Home, avd: &str) -> Result<EmulatorRunPaths, EmulatorError> {
+    let run_root = home.runs_dir();
+    std::fs::create_dir_all(&run_root).map_err(|source| EmulatorError::io(&run_root, source))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let counter = RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let run_dir = run_root.join(format!(
+        "emulator-{avd}-{stamp}-{}-{counter}",
+        std::process::id()
+    ));
+    create_private_dir(&run_dir)?;
+    Ok(EmulatorRunPaths {
+        stdout_log: run_dir.join("emulator.stdout.log"),
+        stderr_log: run_dir.join("emulator.stderr.log"),
+        run_dir,
+    })
+}
+
+fn log_tail(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = text.lines().rev().take(20).collect();
+    let tail = lines.into_iter().rev().collect::<Vec<_>>().join("\n");
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", tail.trim())
+    }
+}
