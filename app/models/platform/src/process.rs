@@ -44,12 +44,23 @@ impl ProcessInfo {
 ///
 /// Processes that exit while `/proc` is being walked are skipped.
 pub fn sample_processes() -> Vec<ProcessInfo> {
+    sample_processes_where(|_| true)
+}
+
+/// Snapshot processes matching `interesting`, plus all of their descendants.
+///
+/// Descendants are included even when their own name does not match, because
+/// callers sum resource use over whole process trees. The expensive
+/// `status`/`cmdline` reads are limited to those processes: on a desktop the
+/// emulator tree is a few dozen PIDs out of thousands.
+pub fn sample_processes_where(interesting: impl Fn(&str) -> bool) -> Vec<ProcessInfo> {
     #[cfg(target_os = "linux")]
     {
-        linux::sample()
+        linux::sample(interesting)
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = interesting;
         Vec::new()
     }
 }
@@ -82,15 +93,24 @@ pub fn process_tree(processes: &[ProcessInfo], root: u32) -> Vec<&ProcessInfo> {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{ProcessInfo, parse_stat, parse_vm_rss_bytes};
+    use super::{HashSet, ProcessInfo, parse_stat, parse_vm_rss_bytes};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    pub(super) fn sample() -> Vec<ProcessInfo> {
+    struct StatOnly {
+        pid: u32,
+        ppid: u32,
+        comm: String,
+        cpu_ticks: u64,
+    }
+
+    pub(super) fn sample(interesting: impl Fn(&str) -> bool) -> Vec<ProcessInfo> {
         let Ok(entries) = fs::read_dir("/proc") else {
             return Vec::new();
         };
-        let mut processes = Vec::new();
+        // First pass: `stat` only. This is one small read per PID and gives us
+        // the parent links needed to keep complete process trees.
+        let mut stat_rows = Vec::new();
         for entry in entries.flatten() {
             let Some(pid) = entry
                 .file_name()
@@ -99,26 +119,67 @@ mod linux {
             else {
                 continue;
             };
-            if let Some(process) = read_process(pid) {
-                processes.push(process);
+            let path = proc_path(pid, "stat");
+            let Ok(stat) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some((comm, parent, cpu_ticks)) = parse_stat(&stat) else {
+                continue;
+            };
+            stat_rows.push(StatOnly {
+                pid,
+                ppid: parent,
+                comm,
+                cpu_ticks,
+            });
+        }
+
+        let mut keep: HashSet<u32> = stat_rows
+            .iter()
+            .filter(|process| interesting(&process.comm))
+            .map(|process| process.pid)
+            .collect();
+        // Include descendants of a match so the whole tree is available.
+        loop {
+            let mut added = false;
+            for process in &stat_rows {
+                if keep.contains(&process.ppid) {
+                    added |= keep.insert(process.pid);
+                }
             }
+            if !added {
+                break;
+            }
+        }
+        if keep.is_empty() {
+            return Vec::new();
+        }
+
+        // Second pass: only the processes we actually need pay for the larger
+        // `status` and `cmdline` reads.
+        let mut processes = Vec::with_capacity(keep.len());
+        for process in stat_rows {
+            if !keep.contains(&process.pid) {
+                continue;
+            }
+            let status = fs::read_to_string(proc_path(process.pid, "status")).unwrap_or_default();
+            processes.push(ProcessInfo {
+                pid: process.pid,
+                ppid: process.ppid,
+                comm: process.comm,
+                cmdline: read_cmdline(&proc_path(process.pid, "cmdline")),
+                rss_bytes: parse_vm_rss_bytes(&status),
+                cpu_ticks: process.cpu_ticks,
+            });
         }
         processes
     }
 
-    fn read_process(pid: u32) -> Option<ProcessInfo> {
-        let base = format!("/proc/{pid}");
-        let stat = fs::read_to_string(format!("{base}/stat")).ok()?;
-        let (comm, parent, cpu_ticks) = parse_stat(&stat)?;
-        let status = fs::read_to_string(format!("{base}/status")).unwrap_or_default();
-        Some(ProcessInfo {
-            pid,
-            ppid: parent,
-            comm,
-            cmdline: read_cmdline(Path::new(&format!("{base}/cmdline"))),
-            rss_bytes: parse_vm_rss_bytes(&status),
-            cpu_ticks,
-        })
+    fn proc_path(pid: u32, name: &str) -> PathBuf {
+        let mut path = PathBuf::from("/proc");
+        path.push(pid.to_string());
+        path.push(name);
+        path
     }
 
     fn read_cmdline(path: &Path) -> Vec<String> {

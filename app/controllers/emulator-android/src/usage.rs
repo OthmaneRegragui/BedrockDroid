@@ -5,7 +5,9 @@
 //! the VM actually costs the host. CPU is a delta between two `/proc` samples,
 //! expressed the way `top` reports it: 100% is one fully busy host core.
 
-use platform::process::{CLOCK_TICKS_PER_SECOND, ProcessInfo, process_tree, sample_processes};
+use platform::process::{
+    CLOCK_TICKS_PER_SECOND, ProcessInfo, process_tree, sample_processes_where,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -82,13 +84,21 @@ impl UsageMonitor {
         &self.samples
     }
 
+    /// Move the latest samples out, leaving an empty buffer for the next
+    /// refresh. Callers that only display the values can use this instead of
+    /// cloning the vector on every frame.
+    #[must_use]
+    pub fn take_samples(&mut self) -> Vec<AvdUsage> {
+        std::mem::take(&mut self.samples)
+    }
+
     #[must_use]
     pub fn for_avd(&self, avd: &str) -> Option<&AvdUsage> {
         self.samples.iter().find(|usage| usage.avd == avd)
     }
 
     fn sample(&mut self, now: Instant, known: Option<(&str, u32)>) {
-        let processes = sample_processes();
+        let processes = sample_processes_where(is_emulator_process);
         let roots = find_avd_roots(&processes, known);
         let elapsed = self.previous_at.map_or(0.0, |previous| {
             now.saturating_duration_since(previous).as_secs_f64()

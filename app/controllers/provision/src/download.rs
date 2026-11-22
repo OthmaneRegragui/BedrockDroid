@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+/// Repository XML/JSON catalogs have no published checksum. Reuse a local copy
+/// for this long so repeated plan/catalog calls do not refetch the same file.
+const METADATA_CACHE_TTL: Duration = Duration::from_hours(1);
 
 #[derive(Debug, Clone)]
 pub struct Artifact {
@@ -119,17 +122,35 @@ impl Downloader {
         }))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn download_once(&self, artifact: &Artifact, destination: &Path) -> Result<(), ProvisionError> {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|source| ProvisionError::io(parent, source))?;
         }
+        let want_sha1 = !artifact.sha1.is_empty();
+        let want_sha256 = !artifact.sha256.is_empty();
+        if reuse_existing(artifact, destination, want_sha1, want_sha256)? {
+            tracing::debug!(
+                label = %artifact.label,
+                path = %destination.display(),
+                "reusing local artifact"
+            );
+            return Ok(());
+        }
+
         let temporary = destination.with_extension("part");
 
         let mut hasher = Sha1::new();
         let mut sha256_hasher = Sha256::new();
         let mut total = 0u64;
         if temporary.is_file() {
-            total = hash_existing(&temporary, &mut hasher, &mut sha256_hasher)?;
+            total = hash_existing(
+                &temporary,
+                &mut hasher,
+                &mut sha256_hasher,
+                want_sha1,
+                want_sha256,
+            )?;
             if artifact.size > 0 && total > artifact.size {
                 let _ = std::fs::remove_file(&temporary);
                 total = 0;
@@ -196,8 +217,15 @@ impl Downloader {
             }
             file.write_all(&buffer[..read])
                 .map_err(|source| ProvisionError::io(&temporary, source))?;
-            hasher.update(&buffer[..read]);
-            sha256_hasher.update(&buffer[..read]);
+            // Only compute the digests the source actually publishes. Android
+            // artifacts have SHA-1, GitHub assets have SHA-256; hashing both
+            // wastes seconds of CPU on multi-GB images.
+            if want_sha1 {
+                hasher.update(&buffer[..read]);
+            }
+            if want_sha256 {
+                sha256_hasher.update(&buffer[..read]);
+            }
             total += read as u64;
             if artifact.size > 0 && last_report.elapsed() >= Duration::from_secs(2) {
                 let percent = total.saturating_mul(100) / artifact.size;
@@ -227,7 +255,13 @@ impl Downloader {
     }
 }
 
-fn hash_existing(path: &Path, sha1: &mut Sha1, sha256: &mut Sha256) -> Result<u64, ProvisionError> {
+fn hash_existing(
+    path: &Path,
+    sha1: &mut Sha1,
+    sha256: &mut Sha256,
+    want_sha1: bool,
+    want_sha256: bool,
+) -> Result<u64, ProvisionError> {
     let mut file = std::fs::File::open(path).map_err(|source| ProvisionError::io(path, source))?;
     let mut buffer = vec![0u8; 128 * 1024];
     let mut total = 0u64;
@@ -238,11 +272,55 @@ fn hash_existing(path: &Path, sha1: &mut Sha1, sha256: &mut Sha256) -> Result<u6
         if read == 0 {
             break;
         }
-        sha1.update(&buffer[..read]);
-        sha256.update(&buffer[..read]);
+        if want_sha1 {
+            sha1.update(&buffer[..read]);
+        }
+        if want_sha256 {
+            sha256.update(&buffer[..read]);
+        }
         total += read as u64;
     }
     Ok(total)
+}
+
+/// Decide whether an already-committed copy can be reused.
+///
+/// Hashless metadata (repository/catalog XML) is refetched on every plan or
+/// catalog call otherwise. A short TTL keeps it reasonably fresh. Artifacts
+/// with published checksums are reused only when size and digest both match.
+fn reuse_existing(
+    artifact: &Artifact,
+    destination: &Path,
+    want_sha1: bool,
+    want_sha256: bool,
+) -> Result<bool, ProvisionError> {
+    let Ok(metadata) = std::fs::metadata(destination) else {
+        return Ok(false);
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(false);
+    }
+    if !want_sha1 && !want_sha256 {
+        return Ok(metadata
+            .modified()
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < METADATA_CACHE_TTL)));
+    }
+    if artifact.size > 0 && metadata.len() != artifact.size {
+        return Ok(false);
+    }
+    let mut sha1_hasher = Sha1::new();
+    let mut sha256_hasher = Sha256::new();
+    let _ = hash_existing(
+        destination,
+        &mut sha1_hasher,
+        &mut sha256_hasher,
+        want_sha1,
+        want_sha256,
+    )?;
+    Ok(
+        (!want_sha1 || to_hex(&sha1_hasher.finalize()) == artifact.sha1)
+            && (!want_sha256 || to_hex(&sha256_hasher.finalize()) == artifact.sha256),
+    )
 }
 
 fn verify_and_commit(
@@ -253,6 +331,8 @@ fn verify_and_commit(
     sha256_hasher: Sha256,
     total: u64,
 ) -> Result<(), ProvisionError> {
+    let want_sha1 = !artifact.sha1.is_empty();
+    let want_sha256 = !artifact.sha256.is_empty();
     if artifact.size > 0 && total != artifact.size {
         return Err(ProvisionError::SizeMismatch {
             url: artifact.url.clone(),
@@ -261,8 +341,12 @@ fn verify_and_commit(
         });
     }
 
-    let actual = to_hex(&hasher.finalize());
-    if !artifact.sha1.is_empty() && actual != artifact.sha1 {
+    let actual = if want_sha1 {
+        to_hex(&hasher.finalize())
+    } else {
+        String::new()
+    };
+    if want_sha1 && actual != artifact.sha1 {
         let _ = std::fs::remove_file(temporary);
         return Err(ProvisionError::HashMismatch {
             url: artifact.url.clone(),
@@ -271,8 +355,12 @@ fn verify_and_commit(
         });
     }
 
-    let actual_sha256 = to_hex(&sha256_hasher.finalize());
-    if !artifact.sha256.is_empty() && actual_sha256 != artifact.sha256 {
+    let actual_sha256 = if want_sha256 {
+        to_hex(&sha256_hasher.finalize())
+    } else {
+        String::new()
+    };
+    if want_sha256 && actual_sha256 != artifact.sha256 {
         let _ = std::fs::remove_file(temporary);
         return Err(ProvisionError::Sha256Mismatch {
             url: artifact.url.clone(),
@@ -286,8 +374,8 @@ fn verify_and_commit(
     tracing::info!(
         label = %artifact.label,
         bytes = total,
-        sha1 = %actual,
-        sha256 = %actual_sha256,
+        sha1 = %if want_sha1 { actual.as_str() } else { "-" },
+        sha256 = %if want_sha256 { actual_sha256.as_str() } else { "-" },
         path = %destination.display(),
         "artifact verified"
     );

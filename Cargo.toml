@@ -13,6 +13,20 @@ members = [
     "app/views/bdgui",
 ]
 
+# Debug info is the dominant cost of the dev/test target directory (full
+# debuginfo for ~400 dependencies). Line tables keep panic backtraces useful
+# while cutting artifact size and link time substantially.
+[profile.dev]
+debug = "line-tables-only"
+
+# Release binaries are shipped to users: optimize across crates and drop
+# symbols. `panic = "abort"` is deliberately not set because bdgui relies on
+# catch_unwind to keep job panics from taking down the window.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

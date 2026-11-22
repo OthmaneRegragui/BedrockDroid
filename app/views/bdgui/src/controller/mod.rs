@@ -162,15 +162,24 @@ impl BedrockGui {
         }
     }
 
-    /// Refresh per-VM RAM/CPU usage. Sampling is throttled inside the monitor,
-    /// so this is safe to call every frame.
+    /// Refresh per-VM RAM/CPU usage while a session is live.
+    ///
+    /// Sampling walks all of `/proc`, so with no emulator running there is
+    /// nothing to report and the scan is skipped entirely. This also clears
+    /// stale readings when a session ends.
     pub(crate) fn refresh_usage(&mut self) {
+        if self.run_avd.is_none() && self.run_pid.is_none() {
+            if !self.vm_usage.is_empty() {
+                self.vm_usage.clear();
+            }
+            return;
+        }
         let known = match (&self.run_avd, self.run_pid) {
             (Some(avd), Some(pid)) => Some((avd.as_str(), pid)),
             _ => None,
         };
         self.usage_monitor.refresh(known);
-        self.vm_usage = self.usage_monitor.samples().to_vec();
+        self.vm_usage = self.usage_monitor.take_samples();
     }
 
     pub(crate) fn push_log(&mut self, message: impl Into<String>) {
@@ -180,9 +189,15 @@ impl BedrockGui {
         }
     }
 
+    /// Apply queued background events.
+    ///
+    /// Returns whether anything changed so the caller can request a repaint
+    /// immediately instead of waiting for the next polling tick.
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn poll_events(&mut self) {
+    pub(crate) fn poll_events(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
+            changed = true;
             match event {
                 Event::Stage(stage) => self.busy = Some(stage),
                 Event::Log(message) => self.push_log(message),
@@ -223,7 +238,8 @@ impl BedrockGui {
                     self.selected_avd.clone_from(&name);
                     self.creating = false;
                     self.push_log(format!("Created project-local AVD `{name}`."));
-                    self.refresh();
+                    // The job sends a fresh Event::Status after this event;
+                    // reloading here would scan the whole home twice.
                 }
                 Event::Started {
                     serial,
@@ -328,11 +344,9 @@ impl BedrockGui {
                     if !success && !intentional_stop {
                         self.push_log("The emulator did not exit successfully.");
                     }
-                    self.refresh();
                 }
                 Event::Done => {
                     self.busy = None;
-                    self.refresh();
                 }
                 Event::Failed(message) => {
                     self.busy = None;
@@ -353,6 +367,7 @@ impl BedrockGui {
                 }
             }
         }
+        changed
     }
 
     pub(crate) fn start_job(&mut self, label: &str, job: Job) {
@@ -391,15 +406,26 @@ impl BedrockGui {
         self.catalog_error = None;
         let home = self.home.clone();
         let tx = self.tx.clone();
+        let panic_tx = tx.clone();
         std::thread::spawn(move || {
-            let abi = provision::host_android_abi().unwrap_or("x86_64");
-            match provision_android::catalog(&home, Some(AndroidTag::GooglePlay), Some(abi)) {
-                Ok(images) => {
-                    let _ = tx.send(Event::CatalogLoaded(images));
+            // Match spawn_job's panic guard: without it a panic would leave
+            // catalog_loading true and the spinner repainting forever.
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let abi = provision::host_android_abi().unwrap_or("x86_64");
+                match provision_android::catalog(&home, Some(AndroidTag::GooglePlay), Some(abi)) {
+                    Ok(images) => {
+                        let _ = tx.send(Event::CatalogLoaded(images));
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Event::CatalogFailed(error.to_string()));
+                    }
                 }
-                Err(error) => {
-                    let _ = tx.send(Event::CatalogFailed(error.to_string()));
-                }
+            }));
+            if outcome.is_err() {
+                let _ = panic_tx.send(Event::CatalogFailed(
+                    "The catalog request stopped unexpectedly; see the terminal for details."
+                        .to_owned(),
+                ));
             }
         });
     }

@@ -10,7 +10,9 @@ pub use display::{
     DisplayError, DisplayInfo, DisplaySource, UNKNOWN_REFRESH_HZ, detect_primary_display,
     parse_mutter_state, parse_wlr_randr, parse_xrandr,
 };
-pub use process::{CLOCK_TICKS_PER_SECOND, ProcessInfo, process_tree, sample_processes};
+pub use process::{
+    CLOCK_TICKS_PER_SECOND, ProcessInfo, process_tree, sample_processes, sample_processes_where,
+};
 
 use serde::Serialize;
 use std::path::Path;

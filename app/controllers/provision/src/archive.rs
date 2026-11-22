@@ -2,6 +2,10 @@ use crate::ProvisionError;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
+/// `std::io::copy` writes in 8 KiB chunks, which means ~250,000 write syscalls
+/// for a 2 GB system image. Buffering the output cuts that by ~32x.
+const COPY_BUFFER_SIZE: usize = 256 * 1024;
+
 /// Extract a ZIP archive, stripping a single shared top-level directory.
 ///
 /// Absolute paths, parent traversal, and symlink entries are rejected.
@@ -70,8 +74,9 @@ pub fn extract_zip(archive_path: &Path, destination: &Path) -> Result<(), Provis
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|source| ProvisionError::io(parent, source))?;
         }
-        let mut output =
+        let output =
             std::fs::File::create(&target).map_err(|source| ProvisionError::io(&target, source))?;
+        let mut output = std::io::BufWriter::with_capacity(COPY_BUFFER_SIZE, output);
         std::io::copy(&mut entry, &mut output)
             .map_err(|source| ProvisionError::io(&target, source))?;
         output
@@ -261,8 +266,9 @@ pub fn extract_tar_gz_entry(
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent).map_err(|source| ProvisionError::io(parent, source))?;
         }
-        let mut output = std::fs::File::create(destination)
+        let output = std::fs::File::create(destination)
             .map_err(|source| ProvisionError::io(destination, source))?;
+        let mut output = std::io::BufWriter::with_capacity(COPY_BUFFER_SIZE, output);
         std::io::copy(&mut entry, &mut output)
             .map_err(|source| ProvisionError::io(destination, source))?;
         output

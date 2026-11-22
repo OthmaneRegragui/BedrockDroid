@@ -114,6 +114,9 @@ impl RunningEmulator {
         timeout: Duration,
     ) -> Result<AndroidDeviceInfo, EmulatorError> {
         let deadline = Instant::now() + timeout;
+        // Once the serial is in `device` state, listing devices on every tick
+        // is redundant: a targeted property read is enough until boot finishes.
+        let mut device_ready = false;
         loop {
             if let Some(child) = self.child.as_mut()
                 && let Some(status) = child
@@ -127,30 +130,46 @@ impl RunningEmulator {
                 });
             }
 
-            match adb.devices().await {
-                Ok(devices) => {
-                    if let Some(device) = devices.iter().find(|device| device.serial == self.serial)
-                    {
-                        match device.state.as_str() {
-                            "device" => match adb.info(&self.serial).await {
-                                Ok(info) if info.boot_completed => return Ok(info),
-                                Ok(_) => {}
-                                Err(error) => {
-                                    tracing::debug!(%error, serial = %self.serial, "property read during boot");
+            if !device_ready {
+                match adb.devices().await {
+                    Ok(devices) => {
+                        if let Some(device) =
+                            devices.iter().find(|device| device.serial == self.serial)
+                        {
+                            match device.state.as_str() {
+                                "device" => device_ready = true,
+                                "offline" | "connecting" | "booting" => {}
+                                state => {
+                                    return Err(EmulatorError::DeviceNotReady {
+                                        serial: self.serial.clone(),
+                                        state: state.to_owned(),
+                                    });
                                 }
-                            },
-                            "offline" | "connecting" | "booting" => {}
-                            state => {
-                                return Err(EmulatorError::DeviceNotReady {
-                                    serial: self.serial.clone(),
-                                    state: state.to_owned(),
-                                });
                             }
                         }
                     }
+                    Err(error) => {
+                        tracing::debug!(%error, "ADB device query during emulator boot");
+                    }
                 }
-                Err(error) => {
-                    tracing::debug!(%error, "ADB device query during emulator boot");
+            }
+
+            if device_ready {
+                match adb.boot_state(&self.serial).await {
+                    Ok((true, _)) => {
+                        if let Ok(info) = adb.info(&self.serial).await {
+                            return Ok(info);
+                        }
+                        // Transient failure reading the full property set;
+                        // the next tick will read boot state again.
+                    }
+                    Ok((false, _)) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, serial = %self.serial, "property read during boot");
+                        // The device may have gone away; rediscover it before
+                        // issuing more serial-targeted commands.
+                        device_ready = false;
+                    }
                 }
             }
 

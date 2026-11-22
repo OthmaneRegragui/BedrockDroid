@@ -187,13 +187,26 @@ impl BedrockGui {
 }
 impl eframe::App for BedrockGui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll_events();
+        if self.poll_events() {
+            // A job or hotkey event just landed: draw its result now rather
+            // than up to 250 ms later.
+            ui.ctx().request_repaint();
+        }
         self.refresh_usage();
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        // Only an active session or an animated spinner needs periodic frames.
+        // With no work in flight, egui repaints on input and the idle app costs
+        // nothing.
+        if self.run_phase != RunPhase::Idle
+            || self.busy.is_some()
+            || self.catalog_loading
+            || self.gaming_pending
+        {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
         let modal = self.license.is_some() || self.edit.is_some() || self.delete_confirm.is_some();
 
         egui::Frame::NONE.fill(BG).show(ui, |ui| {
-            paint_pixel_background(ui);
+            paint_pixel_background(ui.ctx(), ui);
             let top = egui::Panel::top("launcher-top")
                 .frame(
                     egui::Frame::NONE

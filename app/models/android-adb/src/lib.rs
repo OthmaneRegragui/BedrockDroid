@@ -203,6 +203,30 @@ impl Adb {
         Ok(parse_props(&output))
     }
 
+    /// Read only the two properties needed to decide boot completion.
+    ///
+    /// The command string is a compile-time constant; only the validated serial
+    /// is interpolated as a separate argv element. This avoids building a map
+    /// of every Android property on every poll tick.
+    pub async fn boot_state(&self, serial: &str) -> Result<(bool, bool), AdbError> {
+        validate_serial(serial)?;
+        let output = self
+            .run(
+                &[
+                    "-s",
+                    serial,
+                    "shell",
+                    "getprop sys.boot_completed; getprop init.svc.bootanim",
+                ],
+                DEFAULT_COMMAND_TIMEOUT,
+            )
+            .await?;
+        let mut values = output.lines();
+        let boot_completed = values.next().is_some_and(|line| line.trim() == "1");
+        let bootanim_stopped = values.next().is_some_and(|line| line.trim() == "stopped");
+        Ok((boot_completed, bootanim_stopped))
+    }
+
     pub async fn info(&self, serial: &str) -> Result<AndroidDeviceInfo, AdbError> {
         let props = self.props(serial).await?;
         Ok(AndroidDeviceInfo {
@@ -698,9 +722,10 @@ impl Adb {
                     });
                 }
                 Some(_) => {
-                    let info = self.info(serial).await?;
-                    if info.boot_completed || info.bootanim.as_deref() == Some("stopped") {
-                        return Ok(info);
+                    let (boot_completed, bootanim_stopped) = self.boot_state(serial).await?;
+                    if boot_completed || bootanim_stopped {
+                        // Full property read is needed only once, on success.
+                        return self.info(serial).await;
                     }
                 }
                 None => {}

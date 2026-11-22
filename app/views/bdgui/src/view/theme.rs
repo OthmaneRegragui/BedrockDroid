@@ -107,60 +107,103 @@ pub(crate) fn configure_style(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
-pub(super) fn paint_pixel_background(ui: &egui::Ui) {
-    let rect = ui.max_rect();
-    let painter = ui.painter();
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, BG);
+const PIXEL_BACKGROUND_ID: &str = "bd-pixel-background";
 
-    let tile = 16.0;
-    let mut y = rect.top();
-    let mut row = 0u32;
-    while y < rect.bottom() {
-        let mut x = rect.left();
-        let mut column = 0u32;
-        while x < rect.right() {
-            let hash = pixel_hash(column, row);
+/// Paint the pixel pattern from a cached texture.
+///
+/// The old immediate-mode version issued one `rect_filled` per 16px tile
+/// (~4,000 shapes per frame at the default window size). Building the pattern
+/// once per window size turns that into a single textured quad per frame.
+pub(super) fn paint_pixel_background(ctx: &egui::Context, ui: &egui::Ui) {
+    let rect = ui.max_rect();
+    let size = rect.size();
+    let cache_id = egui::Id::unique(PIXEL_BACKGROUND_ID);
+    // Do not call `load_texture` (which takes egui's write lock) while holding
+    // `data_mut`'s lock on the same context — that would deadlock.
+    let cached: Option<(egui::TextureHandle, egui::Vec2)> =
+        ctx.data_mut(|data| data.get_temp(cache_id));
+    let texture = match cached {
+        Some((handle, cached_size)) if cached_size == size => handle,
+        _ => {
+            let max_side = ctx.input(|input| input.max_texture_side);
+            let image = build_background_image(size, max_side);
+            let handle =
+                ctx.load_texture(PIXEL_BACKGROUND_ID, image, egui::TextureOptions::NEAREST);
+            ctx.data_mut(|data| data.insert_temp(cache_id, (handle.clone(), size)));
+            handle
+        }
+    };
+    ui.painter().image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn build_background_image(size: egui::Vec2, max_side: usize) -> egui::ColorImage {
+    // Screen-space dimensions are non-negative; clamp to the GPU texture limit
+    // so very large monitors fall back to a slightly scaled pattern.
+    let width = (size.x.ceil().max(1.0) as usize).min(max_side);
+    let height = (size.y.ceil().max(1.0) as usize).min(max_side);
+    let mut pixels = vec![BG; width * height];
+    let tile = 16usize;
+
+    for row in 0..height.div_ceil(tile) {
+        for column in 0..width.div_ceil(tile) {
+            let hash = pixel_hash(column as u32, row as u32);
             let color = match hash % 5 {
                 0 => egui::Color32::from_rgb(26, 28, 31),
                 1 => egui::Color32::from_rgb(23, 25, 28),
                 2 => egui::Color32::from_rgb(25, 27, 30),
                 _ => BG,
             };
-            painter.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(tile, tile)),
-                egui::CornerRadius::ZERO,
-                color,
-            );
+            let top = row * tile;
+            let left = column * tile;
+            let right = (left + tile).min(width);
+            for y in top..(top + tile).min(height) {
+                pixels[y * width + left..y * width + right].fill(color);
+            }
             if hash.is_multiple_of(6) {
                 let fleck_x = match hash % 3 {
-                    0 => 4.0,
-                    1 => 8.0,
-                    _ => 12.0,
+                    0 => 4,
+                    1 => 8,
+                    _ => 12,
                 };
                 let fleck_y = match (hash >> 3) % 3 {
-                    0 => 4.0,
-                    1 => 8.0,
-                    _ => 12.0,
+                    0 => 4,
+                    1 => 8,
+                    _ => 12,
                 };
                 let fleck = if hash & 1 == 0 {
                     egui::Color32::from_rgb(30, 32, 36)
                 } else {
                     egui::Color32::from_rgb(20, 22, 25)
                 };
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(x + fleck_x, y + fleck_y),
-                        egui::vec2(4.0, 4.0),
-                    ),
-                    egui::CornerRadius::ZERO,
-                    fleck,
-                );
+                for dy in 0..4 {
+                    let y = top + fleck_y + dy;
+                    if y >= height {
+                        break;
+                    }
+                    for dx in 0..4 {
+                        let x = left + fleck_x + dx;
+                        if x < width {
+                            pixels[y * width + x] = fleck;
+                        }
+                    }
+                }
             }
-            x += tile;
-            column += 1;
         }
-        y += tile;
-        row += 1;
+    }
+    egui::ColorImage {
+        size: [width, height],
+        source_size: egui::vec2(width as f32, height as f32),
+        pixels,
     }
 }
 
