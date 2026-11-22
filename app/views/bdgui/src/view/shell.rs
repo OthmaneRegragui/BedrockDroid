@@ -1,7 +1,7 @@
 //! Application shell: navigation, status bars, and top-level layout.
 
 use super::theme::{
-    ACCENT, BG, MUTED, OK, PIXEL_BLACK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background,
+    ACCENT, MUTED, OK, PIXEL_BLACK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background,
     paint_sidebar_border, paint_status_bar_border, paint_top_bar_border,
 };
 use super::widgets::{badge, format_ram, nav_button, tag_label};
@@ -205,7 +205,10 @@ impl eframe::App for BedrockGui {
         }
         let modal = self.license.is_some() || self.edit.is_some() || self.delete_confirm.is_some();
 
-        egui::Frame::NONE.fill(BG).show(ui, |ui| {
+        // No frame fill: paint_pixel_background covers the whole area (and
+        // falls back to a solid BG rect itself), so a solid fill here would
+        // just be a redundant full-screen quad.
+        egui::Frame::NONE.show(ui, |ui| {
             paint_pixel_background(ui.ctx(), ui);
             let top = egui::Panel::top("launcher-top")
                 .frame(

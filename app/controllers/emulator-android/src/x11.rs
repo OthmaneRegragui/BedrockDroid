@@ -16,7 +16,7 @@ use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 
 const WINDOW_WAIT: Duration = Duration::from_secs(20);
-const POLL_INTERVAL: Duration = Duration::from_millis(150);
+const POLL_INTERVAL: Duration = Duration::from_millis(300);
 
 // Key event types for the test-only synthetic hotkey helper.
 #[cfg(test)]
@@ -28,6 +28,13 @@ const KEY_RELEASE: u8 = 3;
 const KEYSYM_F11: u32 = 0xffbf;
 const KEYSYM_ESCAPE: u32 = 0xff1b;
 const HOTKEY_DEBOUNCE: Duration = Duration::from_millis(350);
+/// Upper bound on how long the hotkey thread blocks on the X11 socket before
+/// rechecking the `stop`/`escape` atomics. Keys wake it immediately.
+#[cfg(target_os = "linux")]
+const HOTKEY_CONTROL_TIMEOUT: rustix::event::Timespec = rustix::event::Timespec {
+    tv_sec: 0,
+    tv_nsec: 250_000_000,
+};
 
 /// The active pointer grab, along with the connection that owns it. The
 /// grab is released when this connection is dropped, so it must be kept for
@@ -39,10 +46,10 @@ static POINTER_CAPTURE: Mutex<Option<(u32, RustConnection)>> = Mutex::new(None);
 /// `owner_events` is true so the emulator keeps receiving pointer input;
 /// `confine_to` stops the cursor leaving the emulator window.
 pub(crate) fn capture_pointer(pid: u32, capture: bool) -> Result<bool, EmulatorError> {
-    let mut guard = POINTER_CAPTURE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !capture {
+        let mut guard = POINTER_CAPTURE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, conn)) = guard.take() {
             conn.ungrab_pointer(x11rb::CURRENT_TIME).map_err(|error| {
                 EmulatorError::Window(format!("could not release the pointer: {error}"))
@@ -53,11 +60,27 @@ pub(crate) fn capture_pointer(pid: u32, capture: bool) -> Result<bool, EmulatorE
         }
         return Ok(false);
     }
+    // Fast path: already captured for this PID.
+    if POINTER_CAPTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|(owner, _)| *owner == pid)
+    {
+        return Ok(true);
+    }
+    // The window search can take up to WINDOW_WAIT (20 s). Never hold the
+    // global lock across it: the GUI thread calls capture_pointer(pid, false)
+    // on exit, and blocking there would freeze the window.
+    let (conn, screen_num) = connect()?;
+    let window = find_window(&conn, screen_num, pid)?;
+    let mut guard = POINTER_CAPTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Another thread may have won the race while we searched.
     if guard.as_ref().is_some_and(|(owner, _)| *owner == pid) {
         return Ok(true);
     }
-    let (conn, screen_num) = connect()?;
-    let window = find_window(&conn, screen_num, pid)?;
     conn.grab_pointer(
         true,
         window,
@@ -72,6 +95,7 @@ pub(crate) fn capture_pointer(pid: u32, capture: bool) -> Result<bool, EmulatorE
     conn.flush().map_err(|error| {
         EmulatorError::Window(format!("could not capture the pointer: {error}"))
     })?;
+    // Replacing the old owner drops its connection and releases its grab.
     *guard = Some((pid, conn));
     Ok(true)
 }
@@ -86,10 +110,14 @@ pub(crate) fn set_fullscreen(pid: u32, fullscreen: bool) -> Result<bool, Emulato
     let (conn, screen_num) = connect()?;
     let window = find_window(&conn, screen_num, pid)?;
     let root = conn.setup().roots[screen_num].root;
+    // Interning is two X11 round trips; hoist it out of the polling loop so
+    // each 250 ms tick only reads/writes the property.
+    let state = intern(&conn, b"_NET_WM_STATE")?;
+    let fullscreen_atom = intern(&conn, b"_NET_WM_STATE_FULLSCREEN")?;
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut stable = 0;
     loop {
-        let applied = window_is_fullscreen(&conn, window)?;
+        let applied = window_is_fullscreen(&conn, window, state, fullscreen_atom)?;
         if applied == fullscreen {
             stable += 1;
             if stable >= 4 {
@@ -97,19 +125,22 @@ pub(crate) fn set_fullscreen(pid: u32, fullscreen: bool) -> Result<bool, Emulato
             }
         } else {
             stable = 0;
-            send_fullscreen_state(&conn, root, window, fullscreen)?;
+            send_fullscreen_state(&conn, root, window, state, fullscreen_atom, fullscreen)?;
         }
         if Instant::now() >= deadline {
-            send_fullscreen_state(&conn, root, window, fullscreen)?;
-            return Ok(window_is_fullscreen(&conn, window)? == fullscreen);
+            send_fullscreen_state(&conn, root, window, state, fullscreen_atom, fullscreen)?;
+            return Ok(window_is_fullscreen(&conn, window, state, fullscreen_atom)? == fullscreen);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
 
-fn window_is_fullscreen(conn: &RustConnection, window: Window) -> Result<bool, EmulatorError> {
-    let state = intern(conn, b"_NET_WM_STATE")?;
-    let fullscreen_atom = intern(conn, b"_NET_WM_STATE_FULLSCREEN")?;
+fn window_is_fullscreen(
+    conn: &RustConnection,
+    window: Window,
+    state: u32,
+    fullscreen_atom: u32,
+) -> Result<bool, EmulatorError> {
     let reply = conn
         .get_property(false, window, state, AtomEnum::ATOM, 0, 1024)
         .map_err(|error| {
@@ -128,10 +159,10 @@ fn send_fullscreen_state(
     conn: &RustConnection,
     root: Window,
     window: Window,
+    state: u32,
+    fullscreen_atom: u32,
     fullscreen: bool,
 ) -> Result<(), EmulatorError> {
-    let state = intern(conn, b"_NET_WM_STATE")?;
-    let fullscreen_atom = intern(conn, b"_NET_WM_STATE_FULLSCREEN")?;
     // EWMH action 1 adds the state, 0 removes it. Source indication 2 is an
     // external tool, so the window manager does not attribute it to the app.
     let action = u32::from(fullscreen);
@@ -164,11 +195,14 @@ pub(crate) fn spawn_fullscreen_keeper(
     let (conn, screen_num) = connect()?;
     let window = find_window(&conn, screen_num, pid)?;
     let root = conn.setup().roots[screen_num].root;
+    let state = intern(&conn, b"_NET_WM_STATE")?;
+    let fullscreen_atom = intern(&conn, b"_NET_WM_STATE_FULLSCREEN")?;
     Ok(std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
-            if !window_is_fullscreen(&conn, window).unwrap_or(false)
-                && let Err(error) = send_fullscreen_state(&conn, root, window, true)
+            if !window_is_fullscreen(&conn, window, state, fullscreen_atom).unwrap_or(false)
+                && let Err(error) =
+                    send_fullscreen_state(&conn, root, window, state, fullscreen_atom, true)
             {
                 tracing::debug!(%error, "fullscreen keepalive stopped");
                 break;
@@ -209,10 +243,13 @@ where
         EmulatorError::Window(format!("could not watch emulator keys: {error}"))
     })?;
 
+    // x11rb's poll_for_event reads from the socket into an internal buffer.
+    // Blocking on poll() alone would miss events already buffered, so drain
+    // first, then sleep on the fd with a bounded control timeout.
     Ok(std::thread::spawn(move || {
         let mut escape_grabbed = false;
         let mut last_sent: [Option<Instant>; 2] = [None, None];
-        while !stop.load(Ordering::SeqCst) {
+        'outer: while !stop.load(Ordering::SeqCst) {
             let want_escape = escape.load(Ordering::SeqCst);
             if want_escape != escape_grabbed {
                 let result = if want_escape {
@@ -234,33 +271,53 @@ where
                 }
             }
 
-            match conn.poll_for_event() {
-                Ok(Some(Event::KeyPress(event))) => {
-                    let index = if event.detail == f11 {
-                        Some(0)
-                    } else if escape_grabbed && event.detail == esc {
-                        Some(1)
-                    } else {
-                        None
-                    };
-                    if let Some(index) = index
-                        && last_sent[index].is_none_or(|at| at.elapsed() >= HOTKEY_DEBOUNCE)
-                    {
-                        last_sent[index] = Some(Instant::now());
-                        let hotkey = if index == 0 {
-                            GamingHotkey::Toggle
+            // Drain every event that is buffered or ready now. This also
+            // surfaces a closed connection as an error, which ends the loop.
+            loop {
+                match conn.poll_for_event() {
+                    Ok(Some(Event::KeyPress(event))) => {
+                        let index = if event.detail == f11 {
+                            Some(0)
+                        } else if escape_grabbed && event.detail == esc {
+                            Some(1)
                         } else {
-                            GamingHotkey::Exit
+                            None
                         };
-                        on_hotkey(hotkey);
+                        if let Some(index) = index
+                            && last_sent[index].is_none_or(|at| at.elapsed() >= HOTKEY_DEBOUNCE)
+                        {
+                            last_sent[index] = Some(Instant::now());
+                            let hotkey = if index == 0 {
+                                GamingHotkey::Toggle
+                            } else {
+                                GamingHotkey::Exit
+                            };
+                            on_hotkey(hotkey);
+                        }
+                    }
+                    Ok(Some(_)) => {} // uninteresting event: keep draining
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::debug!(%error, "hotkey event connection closed");
+                        break 'outer;
                     }
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::debug!(%error, "hotkey event connection closed");
-                    break;
-                }
             }
+
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // No 40 ms busy-poll: sleep until a key arrives or the control
+                // timeout expires, then recheck stop/escape.
+                let mut descriptor = [rustix::event::PollFd::new(
+                    conn.stream(),
+                    rustix::event::PollFlags::IN,
+                )];
+                let _ = rustix::event::poll(&mut descriptor, Some(&HOTKEY_CONTROL_TIMEOUT));
+            }
+            #[cfg(not(target_os = "linux"))]
             std::thread::sleep(Duration::from_millis(40));
         }
         let _ = conn.ungrab_key(f11, window, ModMask::ANY);
@@ -398,11 +455,15 @@ fn collect_windows(
             )));
         }
     };
-    for child in tree.children {
-        let property = match conn.get_property(false, child, pid_atom, AtomEnum::CARDINAL, 0, 1) {
-            Ok(cookie) => cookie.reply().ok(),
-            Err(_) => None,
-        };
+    // Send every property request before waiting on replies. Waiting on each
+    // cookie immediately makes one X11 round trip per window (~N × RTT per
+    // pass over the whole tree); pipelining collapses that to roughly one.
+    let mut cookies = Vec::with_capacity(tree.children.len());
+    for &child in &tree.children {
+        cookies.push(conn.get_property(false, child, pid_atom, AtomEnum::CARDINAL, 0, 1));
+    }
+    for (&child, cookie) in tree.children.iter().zip(cookies) {
+        let property = cookie.ok().and_then(|cookie| cookie.reply().ok());
         if property
             .as_ref()
             .and_then(x11rb::protocol::xproto::GetPropertyReply::value32)
@@ -411,6 +472,8 @@ fn collect_windows(
         {
             found.push(child);
         }
+    }
+    for &child in &tree.children {
         collect_windows(conn, child, pid_atom, family, found)?;
     }
     Ok(())

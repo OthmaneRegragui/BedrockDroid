@@ -8,6 +8,35 @@ use super::widgets::{
 use crate::model::{BedrockGui, LaunchTarget, Page, RunPhase};
 use eframe::egui;
 
+/// A small monospace log line plus row spacing. Used by `show_rows` so only
+/// the visible slice of the (up to 400-line) log is laid out each frame.
+const LOG_ROW_HEIGHT: f32 = 16.0;
+
+/// Render the activity log, laying out only the visible rows instead of all
+/// `MAX_LOG_LINES` labels every frame. Lines are truncated to one row so the
+/// fixed row height stays valid; the Copy button still exposes the full text.
+fn log_scroll(ui: &mut egui::Ui, log: &[String], max_height: f32, id_salt: &'static str) {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_height)
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show_rows(ui, LOG_ROW_HEIGHT, log.len(), |ui, rows| {
+            for index in rows {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&log[index])
+                            .monospace()
+                            .small()
+                            .color(MUTED),
+                    )
+                    .selectable(true)
+                    .truncate(),
+                );
+            }
+        });
+}
+
 impl BedrockGui {
     pub(super) fn draw_activity_page(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
@@ -29,21 +58,7 @@ impl BedrockGui {
             });
             ui.add_space(4.0);
             let height = (ui.available_height() - 12.0).max(260.0);
-            egui::ScrollArea::vertical()
-                .id_salt("full-activity-log")
-                .max_height(height)
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for line in &self.log {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(line).monospace().small().color(MUTED),
-                            )
-                            .selectable(true),
-                        );
-                    }
-                });
+            log_scroll(ui, &self.log, height, "full-activity-log");
         });
     }
 
@@ -440,21 +455,7 @@ impl BedrockGui {
                 });
             });
             ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .id_salt("activity-log")
-                .max_height(max_height)
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for line in &self.log {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(line).monospace().small().color(MUTED),
-                            )
-                            .selectable(true),
-                        );
-                    }
-                });
+            log_scroll(ui, &self.log, max_height, "activity-log");
         });
     }
 }
