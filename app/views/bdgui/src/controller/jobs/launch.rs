@@ -3,6 +3,7 @@
 use super::support::{device_summary, display_error, exit_summary, report_stage, tokio_runtime};
 use crate::model::Event;
 use bd_home::Home;
+use eframe::egui;
 use emulator_android::{GpuMode, LaunchOptions, PlayEvent, PlayOptions, ScrcpyQuality};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ pub(super) fn launch_job(
     home: &Home,
     tx: &mpsc::Sender<Event>,
     avd: &str,
+    repaint: &egui::Context,
     headless: bool,
     gpu: GpuMode,
     orientation: &str,
@@ -26,6 +28,7 @@ pub(super) fn launch_job(
         home,
         tx,
         avd,
+        repaint,
         headless,
         gpu,
         orientation,
@@ -44,6 +47,7 @@ fn launch_emulator(
     home: &Home,
     tx: &mpsc::Sender<Event>,
     avd: &str,
+    repaint: &egui::Context,
     headless: bool,
     gpu: GpuMode,
     orientation: &str,
@@ -72,6 +76,7 @@ fn launch_emulator(
                 home,
                 tx,
                 avd,
+                repaint,
                 gpu,
                 orientation,
                 auto_run,
@@ -86,6 +91,7 @@ fn launch_emulator(
         home,
         tx,
         avd,
+        repaint,
         headless,
         gpu,
         orientation,
@@ -132,6 +138,7 @@ fn launch_windowed(
     home: &Home,
     tx: &mpsc::Sender<Event>,
     avd: &str,
+    repaint: &egui::Context,
     headless: bool,
     gpu: GpuMode,
     orientation: &str,
@@ -182,8 +189,10 @@ fn launch_windowed(
         let mut hotkeys_ready = false;
         if !headless {
             let hotkey_tx = tx.clone();
+            let hotkey_repaint = repaint.clone();
             match emulator_android::HotkeyWatcher::start(pid, move |hotkey| {
                 let _ = hotkey_tx.send(Event::GamingHotkey(hotkey));
+                hotkey_repaint.request_repaint();
             }) {
                 Ok(watcher) => {
                     hotkeys_ready = true;
@@ -326,6 +335,7 @@ fn launch_integrated(
     home: &Home,
     tx: &mpsc::Sender<Event>,
     avd: &str,
+    repaint: &egui::Context,
     gpu: GpuMode,
     orientation: &str,
     auto_run: Option<&str>,
@@ -350,6 +360,7 @@ fn launch_integrated(
     let runtime = tokio_runtime()?;
     runtime.block_on(async {
         let events = tx.clone();
+        let play_repaint = repaint.clone();
         let result = emulator_android::play(home, &options, move |event| {
             let event = match event {
                 PlayEvent::Stage(message) => Event::Log(format!("Input integration: {message}")),
@@ -388,6 +399,7 @@ fn launch_integrated(
                 PlayEvent::Note(message) => Event::Log(message),
             };
             let _ = events.send(event);
+            play_repaint.request_repaint();
         })
         .await;
 

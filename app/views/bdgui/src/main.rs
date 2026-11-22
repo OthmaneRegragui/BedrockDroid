@@ -44,7 +44,7 @@ fn main() {
         options,
         Box::new(move |cc| {
             view::configure_style(&cc.egui_ctx);
-            Ok(Box::new(BedrockGui::new(home)) as Box<dyn eframe::App>)
+            Ok(Box::new(BedrockGui::new(home, cc.egui_ctx.clone())) as Box<dyn eframe::App>)
         }),
     ) {
         eprintln!("error: could not start the BedrockDroid UI: {error}");

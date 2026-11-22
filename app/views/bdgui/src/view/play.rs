@@ -286,7 +286,16 @@ impl BedrockGui {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    if matches!(
+                        self.run_phase,
+                        RunPhase::Starting | RunPhase::Booting | RunPhase::Stopping
+                    ) {
+                        ui.spinner();
+                    } else {
+                        // A static marker avoids a needless continuous animation
+                        // for the whole time the emulator is running.
+                        ui.label(egui::RichText::new("●").color(OK));
+                    }
                     ui.label(egui::RichText::new(self.run_phase.label()).color(WARNING));
                 });
                 if let Some(serial) = &self.run_serial {

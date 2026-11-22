@@ -14,6 +14,10 @@ use std::sync::mpsc;
 
 fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
     match job {
+        Job::RefreshStatus => {
+            let _ = tx.send(Event::Status(StatusSnapshot::load(home)));
+            let _ = tx.send(Event::Done);
+        }
         Job::SetupAll(spec) => finish(home, tx, setup_all(home, tx, &spec)),
         Job::Install(component) => {
             finish(home, tx, install_component(home, tx, component));
@@ -26,6 +30,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
         Job::Delete { name } => finish(home, tx, delete_avd_job(home, tx, &name)),
         Job::Launch {
             avd,
+            repaint,
             headless,
             gpu,
             orientation,
@@ -37,6 +42,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             home,
             tx,
             &avd,
+            &repaint,
             headless,
             gpu,
             &orientation,

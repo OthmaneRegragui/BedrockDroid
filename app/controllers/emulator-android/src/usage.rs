@@ -66,17 +66,22 @@ impl UsageMonitor {
 
     /// Refresh usage at most once per [`SAMPLE_INTERVAL`].
     ///
+    /// Returns `true` when a new sample was produced. Callers must only overwrite
+    /// their displayed values on `true`; `take_samples()` empties the buffer, so
+    /// reading it on throttled frames would make the values blink.
+    ///
     /// `known` overrides AVD discovery for a session this process launched:
     /// the emulator's `-avd` argument is the primary mapping, but the PID we
     /// spawned is authoritative if the command line is ever rewritten.
-    pub fn refresh(&mut self, known: Option<(&str, u32)>) {
+    pub fn refresh(&mut self, known: Option<(&str, u32)>) -> bool {
         let now = Instant::now();
         if let Some(last) = self.last_sample
             && now.saturating_duration_since(last) < SAMPLE_INTERVAL
         {
-            return;
+            return false;
         }
         self.sample(now, known);
+        true
     }
 
     #[must_use]

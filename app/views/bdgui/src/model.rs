@@ -4,14 +4,15 @@
 //! and the view reads it through `pub(crate)` fields.
 
 use bd_home::Home;
+use eframe::egui;
 use emulator_android::{
     AvdSpec, AvdSummary, AvdUsage, GamingHotkey, GpuMode, HotkeyWatcher, ScrcpyQuality,
-    UsageMonitor,
 };
 use provision::android::{AndroidImage, AndroidTag};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Component {
@@ -360,6 +361,7 @@ pub(crate) enum Event {
 }
 
 pub(crate) enum Job {
+    RefreshStatus,
     SetupAll(AvdSpec),
     Install(Component),
     InstallImage(AndroidImage),
@@ -373,6 +375,7 @@ pub(crate) enum Job {
     },
     Launch {
         avd: String,
+        repaint: egui::Context,
         headless: bool,
         gpu: GpuMode,
         orientation: String,
@@ -396,6 +399,8 @@ pub(crate) enum Job {
 
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct BedrockGui {
+    /// Lets background threads request an immediate repaint without a timer.
+    pub(crate) repaint: egui::Context,
     pub(crate) home: Home,
     pub(crate) config: Config,
     pub(crate) settings: LauncherSettings,
@@ -404,7 +409,10 @@ pub(crate) struct BedrockGui {
     pub(crate) selected_avd: String,
     /// Latest live RAM/CPU samples for every running VM.
     pub(crate) vm_usage: Vec<AvdUsage>,
-    pub(crate) usage_monitor: UsageMonitor,
+    /// Samples arrive here from a background thread that owns the `/proc` scan.
+    pub(crate) usage_rx: Option<mpsc::Receiver<Vec<AvdUsage>>>,
+    /// Signals the background usage sampler to stop when a session ends.
+    pub(crate) usage_stop: Option<Arc<AtomicBool>>,
     pub(crate) creating: bool,
     pub(crate) edit: Option<EditState>,
     pub(crate) delete_confirm: Option<String>,

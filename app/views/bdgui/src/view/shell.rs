@@ -5,7 +5,7 @@ use super::theme::{
     paint_sidebar_border, paint_status_bar_border, paint_top_bar_border,
 };
 use super::widgets::{badge, format_ram, nav_button, tag_label};
-use crate::model::{BedrockGui, Page, RunPhase};
+use crate::model::{BedrockGui, Job, Page, RunPhase};
 use eframe::egui;
 use std::time::Duration;
 
@@ -175,8 +175,8 @@ impl BedrockGui {
                     )
                     .clicked()
                 {
-                    self.refresh();
-                    self.push_log("Refreshed component status.");
+                    self.push_log("Refreshing component status...");
+                    self.start_job("Refreshing component status", Job::RefreshStatus);
                 }
                 if let Some(serial) = &self.run_serial {
                     ui.label(egui::RichText::new(serial).monospace().small().color(MUTED));
@@ -188,20 +188,22 @@ impl BedrockGui {
 impl eframe::App for BedrockGui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.poll_events() {
-            // A job or hotkey event just landed: draw its result now rather
-            // than up to 250 ms later.
+            // A job, hotkey, or fresh usage sample landed: draw it now.
             ui.ctx().request_repaint();
         }
-        self.refresh_usage();
-        // Only an active session or an animated spinner needs periodic frames.
-        // With no work in flight, egui repaints on input and the idle app costs
-        // nothing.
-        if self.run_phase != RunPhase::Idle
-            || self.busy.is_some()
+        // Fast repaint only while a spinner is actually animating. During a
+        // running session there is no continuous animation: usage samples,
+        // hotkeys, and job events each request their own repaint, so the UI
+        // stays responsive without competing with the emulator at 4 Hz.
+        let animating = self.busy.is_some()
             || self.catalog_loading
             || self.gaming_pending
-        {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            || matches!(
+                self.run_phase,
+                RunPhase::Starting | RunPhase::Booting | RunPhase::Stopping
+            );
+        if animating {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         let modal = self.license.is_some() || self.edit.is_some() || self.delete_confirm.is_some();
 

@@ -324,8 +324,13 @@ impl Adb {
         })
     }
 
-    /// Keep the guest display awake and remove animation delays. Android's
-    /// display timeout otherwise makes a long-running emulator look frozen.
+    /// Keep the guest display awake and trim background work for gameplay.
+    ///
+    /// Android's display timeout otherwise makes a long-running emulator look
+    /// frozen. The other settings stop cached apps, account sync, verification
+    /// scans, and crash dialogs from consuming guest RAM and vCPU time while
+    /// the single target game is running. All changes are persisted guest
+    /// settings and are safe for a local, single-app AVD.
     pub async fn tune_interactive(&self, serial: &str) -> Result<(), AdbError> {
         self.shell(
             serial,
@@ -371,6 +376,50 @@ impl Adb {
         self.shell(
             serial,
             &["settings", "put", "global", "wifi_scan_always_enabled", "0"],
+        )
+        .await?;
+        // RAM: keep at most one cached background process. Without this, GMS
+        // and Play components stay resident and crowd out the game's heap.
+        self.shell(
+            serial,
+            &["settings", "put", "global", "background_process_limit", "1"],
+        )
+        .await?;
+        // No account sync or Wi-Fi wakeups in a local, always-connected AVD.
+        self.shell(serial, &["settings", "put", "global", "auto_sync", "0"])
+            .await?;
+        self.shell(
+            serial,
+            &["settings", "put", "global", "wifi_wakeup_enabled", "0"],
+        )
+        .await?;
+        // Skip package-verification scans; this AVD only runs known apps.
+        self.shell(
+            serial,
+            &["settings", "put", "global", "package_verifier_enable", "0"],
+        )
+        .await?;
+        self.shell(
+            serial,
+            &[
+                "settings",
+                "put",
+                "global",
+                "verifier_verify_adb_installs",
+                "0",
+            ],
+        )
+        .await?;
+        // Crash and background-ANR dialogs steal focus and leave stray windows
+        // on top of the game.
+        self.shell(
+            serial,
+            &["settings", "put", "secure", "send_action_app_error", "0"],
+        )
+        .await?;
+        self.shell(
+            serial,
+            &["settings", "put", "secure", "anr_show_background", "0"],
         )
         .await?;
         // Suppress the one-time immersive-mode confirmation so the bars never
@@ -655,6 +704,10 @@ impl Adb {
     /// intent is delivered through `monkey` instead.
     pub async fn launch_package(&self, serial: &str, package: &str) -> Result<String, AdbError> {
         validate_package(package)?;
+        // Reclaim memory held by boot-time cached processes before the game
+        // starts. Best effort: a device with no background processes returns a
+        // harmless non-zero status.
+        let _ = self.shell(serial, &["am", "kill-all"]).await;
         let resolved = self
             .shell(
                 serial,

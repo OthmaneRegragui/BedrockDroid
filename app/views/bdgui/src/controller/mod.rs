@@ -11,10 +11,13 @@ use crate::model::{
 };
 use android_adb::Adb;
 use bd_home::Home;
+use eframe::egui;
 use emulator_android::{AvdSummary, GamingHotkey};
 use provision::android as provision_android;
 use provision::android::{AndroidImage, AndroidTag};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use jobs::spawn_job;
 
@@ -65,7 +68,7 @@ impl StatusSnapshot {
 }
 
 impl BedrockGui {
-    pub(crate) fn new(home: Home) -> Self {
+    pub(crate) fn new(home: Home, repaint: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let status = StatusSnapshot::load(&home);
         let (settings, settings_error) = match LauncherSettings::load(&home) {
@@ -85,6 +88,7 @@ impl BedrockGui {
             ));
         }
         Self {
+            repaint,
             home,
             config: Config::default(),
             settings,
@@ -92,7 +96,8 @@ impl BedrockGui {
             page: Page::Play,
             selected_avd,
             vm_usage: Vec::new(),
-            usage_monitor: emulator_android::UsageMonitor::new(),
+            usage_rx: None,
+            usage_stop: None,
             creating: false,
             edit: None,
             delete_confirm: None,
@@ -146,40 +151,47 @@ impl BedrockGui {
         self.delete_confirm = Some(name.to_owned());
     }
 
-    pub(crate) fn refresh(&mut self) {
-        self.status = StatusSnapshot::load(&self.home);
-        if self
-            .status
-            .avds
-            .iter()
-            .all(|avd| avd.name != self.selected_avd)
-        {
-            self.selected_avd = self
-                .status
-                .avds
-                .first()
-                .map_or_else(String::new, |avd| avd.name.clone());
-        }
+    /// Start sampling per-VM RAM/CPU usage on a background thread.
+    ///
+    /// Walking `/proc` can take tens of milliseconds when the host is busy, so
+    /// it must never run on the UI thread. The sampler only sends on fresh
+    /// samples, which also stops the live-usage labels from blinking on every
+    /// repaint that falls between 1 Hz samples.
+    fn start_usage_sampler(&mut self, avd: String, pid: u32) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let repaint = self.repaint.clone();
+        self.usage_stop = Some(Arc::clone(&stop));
+        self.usage_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut monitor = emulator_android::UsageMonitor::new();
+            while !stop.load(Ordering::SeqCst) {
+                if monitor.refresh(Some((&avd, pid))) {
+                    let samples = monitor.take_samples();
+                    if tx.send(samples).is_err() {
+                        break;
+                    }
+                    repaint.request_repaint();
+                }
+                // Wake at 10 Hz, but `refresh` throttles the actual scan to 1 Hz.
+                // The short interval keeps shutdown responsive.
+                for _ in 0..10 {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
     }
 
-    /// Refresh per-VM RAM/CPU usage while a session is live.
-    ///
-    /// Sampling walks all of `/proc`, so with no emulator running there is
-    /// nothing to report and the scan is skipped entirely. This also clears
-    /// stale readings when a session ends.
-    pub(crate) fn refresh_usage(&mut self) {
-        if self.run_avd.is_none() && self.run_pid.is_none() {
-            if !self.vm_usage.is_empty() {
-                self.vm_usage.clear();
-            }
-            return;
+    /// Stop the background sampler and clear stale readings.
+    fn stop_usage_sampler(&mut self) {
+        if let Some(stop) = self.usage_stop.take() {
+            stop.store(true, Ordering::SeqCst);
         }
-        let known = match (&self.run_avd, self.run_pid) {
-            (Some(avd), Some(pid)) => Some((avd.as_str(), pid)),
-            _ => None,
-        };
-        self.usage_monitor.refresh(known);
-        self.vm_usage = self.usage_monitor.take_samples();
+        self.usage_rx = None;
+        self.vm_usage.clear();
     }
 
     pub(crate) fn push_log(&mut self, message: impl Into<String>) {
@@ -196,6 +208,14 @@ impl BedrockGui {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn poll_events(&mut self) -> bool {
         let mut changed = false;
+        // Drain background usage samples first. Only fresh 1 Hz samples arrive,
+        // so the live-usage labels stay stable between updates.
+        if let Some(rx) = &self.usage_rx {
+            while let Ok(samples) = rx.try_recv() {
+                self.vm_usage = samples;
+                changed = true;
+            }
+        }
         while let Ok(event) = self.rx.try_recv() {
             changed = true;
             match event {
@@ -251,6 +271,9 @@ impl BedrockGui {
                     self.run_serial = Some(serial.clone());
                     self.run_pid = Some(pid);
                     self.run_details.clear();
+                    if let Some(avd) = self.run_avd.clone() {
+                        self.start_usage_sampler(avd, pid);
+                    }
                     self.push_log(format!(
                         "Emulator started as {serial}. Logs: {}",
                         log_dir.display()
@@ -338,6 +361,7 @@ impl BedrockGui {
                     self.run_headless = false;
                     self.run_integrated = false;
                     self.run_input_details.clear();
+                    self.stop_usage_sampler();
                     self.clear_gaming_state();
                     self.run_details.clear();
                     self.push_log(details);
@@ -358,6 +382,7 @@ impl BedrockGui {
                         self.run_headless = false;
                         self.run_integrated = false;
                         self.run_input_details.clear();
+                        self.stop_usage_sampler();
                         self.clear_gaming_state();
                         self.run_details.clear();
                     } else if self.run_phase == RunPhase::Stopping {
@@ -502,6 +527,7 @@ impl BedrockGui {
             "Starting Android Emulator",
             Job::Launch {
                 avd: avd_name,
+                repaint: self.repaint.clone(),
                 headless: self.config.headless,
                 gpu,
                 orientation,
@@ -599,33 +625,46 @@ impl BedrockGui {
     fn clear_gaming_state(&mut self) {
         self.gaming = false;
         self.gaming_pending = false;
-        // Dropping the watcher releases the key grabs; ungrab the pointer too.
-        self.hotkeys = None;
-        emulator_android::release_pointer_capture();
+        // Dropping the watcher joins its thread (~250 ms poll timeout plus X11
+        // round trips). Move that to a background thread so the UI never stalls.
+        let hotkeys = self.hotkeys.take();
+        std::thread::spawn(move || {
+            drop(hotkeys);
+            emulator_android::release_pointer_capture();
+        });
     }
 
     pub(crate) fn stop_for_exit(&mut self) {
         let Some(serial) = self.run_serial.take() else {
             return;
         };
+        self.stop_usage_sampler();
+        let hotkeys = self.hotkeys.take();
         let pid = self.run_pid;
-        let Ok(adb) = emulator_android::isolated_adb(&self.home) else {
-            if let Some(pid) = pid {
+        let home = self.home.clone();
+        // Shutdown can block for up to the 15 s ADB command timeout, and the
+        // hotkey watcher join takes another ~250 ms. Do both on a background
+        // thread so closing the window never freezes the UI.
+        std::thread::spawn(move || {
+            drop(hotkeys);
+            let Ok(adb) = emulator_android::isolated_adb(&home) else {
+                if let Some(pid) = pid {
+                    let _ = emulator_android::terminate_process(pid);
+                }
+                return;
+            };
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            if runtime.block_on(adb.kill_emulator(&serial)).is_err()
+                && let Some(pid) = pid
+            {
                 let _ = emulator_android::terminate_process(pid);
             }
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        if runtime.block_on(adb.kill_emulator(&serial)).is_err()
-            && let Some(pid) = pid
-        {
-            let _ = emulator_android::terminate_process(pid);
-        }
+        });
     }
 
     pub(crate) fn save_settings(&mut self) {
