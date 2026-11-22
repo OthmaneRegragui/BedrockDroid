@@ -707,28 +707,51 @@ impl Adb {
     ) -> Result<AndroidDeviceInfo, AdbError> {
         validate_serial(serial)?;
         let deadline = Instant::now() + wait;
+        // Once the serial is in `device` state, listing devices on every tick
+        // is redundant: a targeted property read is enough until boot ends.
+        let mut device_ready = false;
         loop {
-            let device = self
-                .devices()
-                .await?
-                .into_iter()
-                .find(|device| device.serial == serial);
-
-            match device {
-                Some(device) if device.state != "device" => {
-                    return Err(AdbError::DeviceNotReady {
-                        serial: serial.to_owned(),
-                        state: device.state,
-                    });
+            if !device_ready {
+                let device = self
+                    .devices()
+                    .await?
+                    .into_iter()
+                    .find(|device| device.serial == serial);
+                match device {
+                    Some(device) if device.state != "device" => {
+                        return Err(AdbError::DeviceNotReady {
+                            serial: serial.to_owned(),
+                            state: device.state,
+                        });
+                    }
+                    Some(_) => device_ready = true,
+                    None => {}
                 }
-                Some(_) => {
-                    let (boot_completed, bootanim_stopped) = self.boot_state(serial).await?;
-                    if boot_completed || bootanim_stopped {
-                        // Full property read is needed only once, on success.
-                        return self.info(serial).await;
+            }
+
+            if device_ready {
+                match self.boot_state(serial).await {
+                    Ok((boot_completed, bootanim_stopped))
+                        if boot_completed || bootanim_stopped =>
+                    {
+                        match self.info(serial).await {
+                            Ok(info) => return Ok(info),
+                            Err(error) => {
+                                // Transient full-property failure; rediscover
+                                // the device before retrying.
+                                tracing::debug!(%error, serial, "property read during boot wait");
+                                device_ready = false;
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, serial, "property read during boot wait");
+                        // The device may have gone away; rediscover it before
+                        // issuing more serial-targeted commands.
+                        device_ready = false;
                     }
                 }
-                None => {}
             }
 
             if Instant::now() >= deadline {
