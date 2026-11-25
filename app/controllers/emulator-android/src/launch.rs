@@ -370,7 +370,6 @@ pub fn start(home: &Home, options: &LaunchOptions) -> Result<RunningEmulator, Em
         .arg("-port")
         .arg(port.to_string())
         .arg("-no-snapshot")
-        .arg("-no-audio")
         .arg("-no-boot-anim")
         .arg("-netfast")
         .arg("-accel")

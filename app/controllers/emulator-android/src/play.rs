@@ -584,9 +584,10 @@ pub fn parse_scrcpy_version(output: &str) -> (Option<u32>, String) {
 }
 
 /// Build the scrcpy argv vector. UHID keyboard and mouse input requires scrcpy
-/// 2.x, and the gamepad flag only exists in scrcpy 3.x. Audio is disabled
-/// because the AVD is created with `hw.audioOutput=no` and the emulator runs
-/// with `-no-audio`. Video follows the selected quality preset so the guest
+/// 2.x, and the gamepad flag only exists in scrcpy 3.x. Audio forwarding stays
+/// off: the emulator owns guest audio output when its host backend is
+/// available, and scrcpy's capture needs Android 11+ so it is ineffective for
+/// older AVDs anyway. Video follows the selected quality preset so the guest
 /// encoder does not compete with the game for vCPU time.
 #[must_use]
 pub fn build_scrcpy_args(

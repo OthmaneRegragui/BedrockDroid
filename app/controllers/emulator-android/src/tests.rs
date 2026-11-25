@@ -195,6 +195,17 @@ fn updates_only_launch_parameters() {
 }
 
 #[test]
+fn avds_enable_audio_output() {
+    let spec = AvdSpec {
+        name: "audio-avd".to_owned(),
+        ..AvdSpec::default()
+    };
+    let config = avd_config_text(&spec);
+    assert!(config.contains("hw.audioOutput=yes\n"));
+    assert!(config.contains("hw.audioInput=no\n"));
+}
+
+#[test]
 fn landscape_avds_write_a_wide_panel() {
     let spec = AvdSpec {
         name: "landscape-avd".to_owned(),

@@ -601,7 +601,7 @@ pub(crate) fn avd_config_text(spec: &AvdSpec) -> String {
          hw.keyboard=yes\n\
          hw.mainKeys=no\n\
          hw.audioInput=no\n\
-         hw.audioOutput=no\n\
+         hw.audioOutput=yes\n\
          showDeviceFrame=no\n\
          bd.autoRunPackage={auto_run}\n",
         name = spec.name,
