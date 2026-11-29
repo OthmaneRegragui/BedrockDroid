@@ -518,9 +518,19 @@ Nothing is installed system-wide.
 Play also normalizes picture and sound before the game comes forward. The
 guest display is pinned to `screen_brightness=255` with automatic brightness and
 Night Light off — the scanned image shipped at 102/255, which crushed shadow
-detail in every captured frame. scrcpy 2+ requests `color-range=full` and
-`color-space=bt709` from the H.264 encoder so all 8-bit luma levels are used and
-gradual transitions band less. Guest `volume_music`, `volume_system`, and
+detail in every captured frame. scrcpy 2+ requests full-range BT.709 color from
+the H.264 encoder with the MediaFormat integer values (`color-range:int=1`,
+`color-standard:int=1`, `color-transfer:int=3`): scrcpy's server applies codec
+options with the type supplied on the command line, so string values would
+overwrite its integer `color-range` key with the wrong type and leave the
+encoder at limited range with unspecified primaries. This lets all 8-bit luma
+levels reach the display and reduces banding in dark gradients. scrcpy 5+
+defaults to VAAPI hardware decoding, but this host's VAAPI driver does not
+expose the Constrained Baseline profile emitted by the guest's software
+encoder; FFmpeg logged a profile error and a failed hwaccel init on every
+connection before falling back to software. Play passes `--hwdec=disabled` so
+the stream goes straight to the software decoder without the failed attempt.
+Guest `volume_music`, `volume_system`, and
 `volume_notification` are set to 15, and the emulator's PulseAudio sink input on
 the host is set to 150% and unmuted with `pactl`; a missing or failing `pactl`
 only produces a warning. Together these bring gameplay audio up to the level of

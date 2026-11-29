@@ -331,133 +331,73 @@ impl Adb {
     /// scans, and crash dialogs from consuming guest RAM and vCPU time while
     /// the single target game is running. All changes are persisted guest
     /// settings and are safe for a local, single-app AVD.
+    async fn put_setting(
+        &self,
+        serial: &str,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), AdbError> {
+        self.shell(serial, &["settings", "put", namespace, key, value])
+            .await
+            .map(|_| ())
+    }
+
     pub async fn tune_interactive(&self, serial: &str) -> Result<(), AdbError> {
-        self.shell(
-            serial,
-            &[
-                "settings",
-                "put",
-                "system",
-                "screen_off_timeout",
-                "2147483647",
-            ],
-        )
-        .await?;
+        self.put_setting(serial, "system", "screen_off_timeout", "2147483647")
+            .await?;
         self.shell(serial, &["svc", "power", "stayon", "true"])
             .await?;
-        self.shell(
-            serial,
-            &["settings", "put", "global", "window_animation_scale", "0.0"],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &[
-                "settings",
-                "put",
-                "global",
-                "transition_animation_scale",
-                "0.0",
-            ],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &[
-                "settings",
-                "put",
-                "global",
-                "animator_duration_scale",
-                "0.0",
-            ],
-        )
-        .await?;
+        self.put_setting(serial, "global", "window_animation_scale", "0.0")
+            .await?;
+        self.put_setting(serial, "global", "transition_animation_scale", "0.0")
+            .await?;
+        self.put_setting(serial, "global", "animator_duration_scale", "0.0")
+            .await?;
         // Stop Wi-Fi background scanning from stealing emulator vCPU time.
-        self.shell(
-            serial,
-            &["settings", "put", "global", "wifi_scan_always_enabled", "0"],
-        )
-        .await?;
+        self.put_setting(serial, "global", "wifi_scan_always_enabled", "0")
+            .await?;
         // RAM: keep at most one cached background process. Without this, GMS
         // and Play components stay resident and crowd out the game's heap.
-        self.shell(
-            serial,
-            &["settings", "put", "global", "background_process_limit", "1"],
-        )
-        .await?;
-        // No account sync or Wi-Fi wakeups in a local, always-connected AVD.
-        self.shell(serial, &["settings", "put", "global", "auto_sync", "0"])
+        self.put_setting(serial, "global", "background_process_limit", "1")
             .await?;
-        self.shell(
-            serial,
-            &["settings", "put", "global", "wifi_wakeup_enabled", "0"],
-        )
-        .await?;
+        // No account sync or Wi-Fi wakeups in a local, always-connected AVD.
+        self.put_setting(serial, "global", "auto_sync", "0").await?;
+        self.put_setting(serial, "global", "wifi_wakeup_enabled", "0")
+            .await?;
         // Skip package-verification scans; this AVD only runs known apps.
-        self.shell(
-            serial,
-            &["settings", "put", "global", "package_verifier_enable", "0"],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &[
-                "settings",
-                "put",
-                "global",
-                "verifier_verify_adb_installs",
-                "0",
-            ],
-        )
-        .await?;
+        self.put_setting(serial, "global", "package_verifier_enable", "0")
+            .await?;
+        self.put_setting(serial, "global", "verifier_verify_adb_installs", "0")
+            .await?;
         // Crash and background-ANR dialogs steal focus and leave stray windows
         // on top of the game.
-        self.shell(
-            serial,
-            &["settings", "put", "secure", "send_action_app_error", "0"],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &["settings", "put", "secure", "anr_show_background", "0"],
-        )
-        .await?;
+        self.put_setting(serial, "secure", "send_action_app_error", "0")
+            .await?;
+        self.put_setting(serial, "secure", "anr_show_background", "0")
+            .await?;
         // Suppress the one-time immersive-mode confirmation so the bars never
         // flash back while an app-scoped policy is installed.
-        self.shell(
+        self.put_setting(
             serial,
-            &[
-                "settings",
-                "put",
-                "secure",
-                "immersive_mode_confirmations",
-                "confirmed",
-            ],
+            "secure",
+            "immersive_mode_confirmations",
+            "confirmed",
         )
         .await?;
         // The scanned image ships with the panel at 102/255. A dim panel makes
         // every captured frame dark and crushes shadow gradients, so pin it at
         // full brightness with automatic adjustment and Night Light disabled.
-        self.shell(
-            serial,
-            &["settings", "put", "system", "screen_brightness", "255"],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &["settings", "put", "system", "screen_brightness_mode", "0"],
-        )
-        .await?;
-        self.shell(
-            serial,
-            &["settings", "put", "secure", "night_light_mode", "0"],
-        )
-        .await?;
+        self.put_setting(serial, "system", "screen_brightness", "255")
+            .await?;
+        self.put_setting(serial, "system", "screen_brightness_mode", "0")
+            .await?;
+        self.put_setting(serial, "secure", "night_light_mode", "0")
+            .await?;
         // Max out the streams a game uses so the guest never attenuates audio
         // before it reaches the emulator's host PulseAudio sink.
         for stream in ["music", "system", "notification"] {
-            let key = format!("volume_{stream}");
-            self.shell(serial, &["settings", "put", "system", &key, "15"])
+            self.put_setting(serial, "system", &format!("volume_{stream}"), "15")
                 .await?;
         }
         Ok(())

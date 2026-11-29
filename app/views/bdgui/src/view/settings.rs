@@ -235,7 +235,7 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Every Play session pins the guest panel to full brightness, requests a full-range BT.709 stream for smoother dark gradients, force-stops the Android home launcher, maxes guest audio streams, and raises the emulator's host volume to 150%. Freeze unused apps additionally disables Search, the IME, mail, maps, YouTube, and other non-game packages for the owner user, freeing guest RAM. Google Play services, the Play Store, and the game stay enabled. App freezing persists across boots; uncheck the option and use `bdctl emulator restore-apps` to bring those apps back.",
+                    "Every Play session pins the guest panel to full brightness, sets full-range BT.709 color metadata with the integer MediaFormat types the encoder needs, and uses software decoding on scrcpy 5+ because this host's VAAPI cannot decode the guest's H.264 profile. It also force-stops the Android home launcher, maxes guest audio streams, and raises the emulator's host volume to 150%. Freeze unused apps additionally disables Search, the IME, mail, maps, YouTube, and other non-game packages for the owner user, freeing guest RAM. Google Play services, the Play Store, and the game stay enabled. App freezing persists across boots; uncheck the option and use `bdctl emulator restore-apps` to bring those apps back.",
                 )
                 .small()
                 .color(MUTED),

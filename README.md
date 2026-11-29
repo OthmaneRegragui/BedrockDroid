@@ -46,7 +46,7 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
 | Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
 | Play-time app freezing to reclaim guest RAM | Working; `--no-freeze` opts out, `emulator restore-apps` re-enables |
-| Play-time color and volume tuning | Working; full-brightness guest, full-range stream, max guest streams, 150% host sink |
+| Play-time color and volume tuning | Working; full-brightness guest, typed full-range BT.709 stream, software decode on scrcpy 5+, max guest streams, 150% host sink |
 | Tauri UI, display embedding, custom input remapping | Not implemented |
 | Play sign-in, Play certification, Play Integrity | Not implemented or verified |
 | Minecraft delivery or execution | Not verified |

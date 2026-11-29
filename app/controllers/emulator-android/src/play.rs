@@ -779,6 +779,20 @@ pub fn parse_scrcpy_version(output: &str) -> (Option<u32>, String) {
 /// available, and scrcpy's capture needs Android 11+ so it is ineffective for
 /// older AVDs anyway. Video follows the selected quality preset so the guest
 /// encoder does not compete with the game for vCPU time.
+///
+/// Color options must use the integer values of Android's `MediaFormat`
+/// constants: `COLOR_RANGE_FULL = 1`, `COLOR_STANDARD_BT709 = 1`, and
+/// `COLOR_TRANSFER_SDR_VIDEO = 3`. scrcpy's server writes these keys as
+/// integers itself and passes codec options through with the type given on the
+/// command line, so string values would overwrite them with the wrong type and
+/// the encoder would keep emitting a limited-range stream with unspecified
+/// color primaries.
+///
+/// scrcpy 5+ attempts VAAPI hardware decoding by default. The guest's software
+/// H.264 encoder emits Constrained Baseline, which this host's VAAPI driver
+/// does not expose, so FFmpeg fails the hardware init on every connection and
+/// falls back to software. Forcing software decoding removes those errors and
+/// the wasted init attempt; older scrcpy versions do not know `--hwdec`.
 #[must_use]
 pub fn build_scrcpy_args(
     serial: &str,
@@ -801,15 +815,23 @@ pub fn build_scrcpy_args(
         // 2.0 renamed the codec and buffer options; older clients reject the
         // new spelling outright.
         args.push("--video-codec=h264".to_owned());
-        // Use the full 0-255 luma range and BT.709 colors. The default limited
-        // range wastes 16 levels at each end, which crushes dark scenes and
-        // makes gradual transitions band on this 8-bit encoder.
+        // Use the full 0-255 luma range and BT.709 primaries/transfer. The
+        // default limited range wastes 16 levels at each end, which crushes
+        // dark scenes and makes gradual gradients band on this 8-bit encoder.
+        // These are MediaFormat integer constants, not strings: scrcpy's server
+        // applies codec options with the type supplied on the command line.
         args.push(
-            "--video-codec-options=color-range:string=full,color-space:string=bt709".to_owned(),
+            "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3"
+                .to_owned(),
         );
         // Keep the decoder queue empty. Any positive buffer adds latency
         // without improving throughput on a local ADB connection.
         args.push("--video-buffer=0".to_owned());
+    }
+    if scrcpy_major >= 5 {
+        // VAAPI hardware decode cannot handle the guest's Constrained Baseline
+        // H.264 stream here; skip the failing init and decode in software.
+        args.push("--hwdec=disabled".to_owned());
     }
     if fullscreen {
         args.push("--fullscreen".to_owned());
@@ -943,7 +965,7 @@ mod tests {
                 "--no-clipboard-autosync",
                 "--stay-awake",
                 "--video-codec=h264",
-                "--video-codec-options=color-range:string=full,color-space:string=bt709",
+                "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3",
                 "--video-buffer=0",
                 "--fullscreen",
                 "--keyboard=uhid",
@@ -984,13 +1006,23 @@ mod tests {
     }
 
     #[test]
-    fn modern_scrcpy_requests_full_range_color() {
+    fn modern_scrcpy_requests_full_range_color_with_mediaformat_types() {
         let args = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Balanced);
         assert!(args.iter().any(|arg| {
-            arg == "--video-codec-options=color-range:string=full,color-space:string=bt709"
+            arg == "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3"
         }));
         let legacy = build_scrcpy_args("emulator-5554", 1, false, ScrcpyQuality::Balanced);
         assert!(!legacy.iter().any(|arg| arg.contains("color-range")));
+    }
+
+    #[test]
+    fn scrcpy_5_disables_unusable_vaapi_decode() {
+        let args = build_scrcpy_args("emulator-5554", 5, false, ScrcpyQuality::Balanced);
+        assert!(args.iter().any(|arg| arg == "--hwdec=disabled"));
+        for major in 1..=4 {
+            let args = build_scrcpy_args("emulator-5554", major, false, ScrcpyQuality::Balanced);
+            assert!(!args.iter().any(|arg| arg.contains("--hwdec")), "{major}");
+        }
     }
 
     #[test]
