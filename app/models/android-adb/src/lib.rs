@@ -435,7 +435,135 @@ impl Adb {
             ],
         )
         .await?;
+        // The scanned image ships with the panel at 102/255. A dim panel makes
+        // every captured frame dark and crushes shadow gradients, so pin it at
+        // full brightness with automatic adjustment and Night Light disabled.
+        self.shell(
+            serial,
+            &["settings", "put", "system", "screen_brightness", "255"],
+        )
+        .await?;
+        self.shell(
+            serial,
+            &["settings", "put", "system", "screen_brightness_mode", "0"],
+        )
+        .await?;
+        self.shell(
+            serial,
+            &["settings", "put", "secure", "night_light_mode", "0"],
+        )
+        .await?;
+        // Max out the streams a game uses so the guest never attenuates audio
+        // before it reaches the emulator's host PulseAudio sink.
+        for stream in ["music", "system", "notification"] {
+            let key = format!("volume_{stream}");
+            self.shell(serial, &["settings", "put", "system", &key, "15"])
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Disable a set of packages for the current user and reclaim their memory.
+    ///
+    /// Returns the packages whose state actually changed and any non-fatal
+    /// failures (for example, a package that is not installed on this image).
+    /// `pm disable-user` persists across reboots; [`Self::enable_packages`]
+    /// restores the same list.
+    pub async fn disable_packages(
+        &self,
+        serial: &str,
+        packages: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let list = self
+            .shell(serial, &["pm", "list", "packages", "-d"])
+            .await
+            .unwrap_or_default();
+        let already_disabled: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for package in packages {
+            if let Err(error) = validate_package(package) {
+                errors.push(format!("{package}: {error}"));
+                continue;
+            }
+            if already_disabled.contains(package) {
+                continue;
+            }
+            match self
+                .shell(serial, &["pm", "disable-user", "--user", "0", package])
+                .await
+            {
+                Ok(_) => changed.push((*package).to_owned()),
+                Err(error) => errors.push(format!("{package}: {error}")),
+            }
+        }
+        // Release processes that were still cached when their package was
+        // disabled, and drop app caches that are safe to rebuild.
+        let _ = self.shell(serial, &["am", "kill-all"]).await;
+        let _ = self.shell(serial, &["pm", "trim-caches", "64M"]).await;
+        (changed, errors)
+    }
+
+    /// Stop packages that are still running without changing their installed
+    /// state. Used to evict the Android home launcher when a game takes over.
+    pub async fn force_stop_packages(
+        &self,
+        serial: &str,
+        packages: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let mut stopped = Vec::new();
+        let mut errors = Vec::new();
+        for package in packages {
+            if let Err(error) = validate_package(package) {
+                errors.push(format!("{package}: {error}"));
+                continue;
+            }
+            match self.shell(serial, &["am", "force-stop", package]).await {
+                Ok(_) => stopped.push((*package).to_owned()),
+                Err(error) => errors.push(format!("{package}: {error}")),
+            }
+        }
+        (stopped, errors)
+    }
+
+    /// Re-enable packages previously disabled by [`Self::disable_packages`].
+    pub async fn enable_packages(
+        &self,
+        serial: &str,
+        packages: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let list = self
+            .shell(serial, &["pm", "list", "packages", "-e"])
+            .await
+            .unwrap_or_default();
+        let already_enabled: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for package in packages {
+            if let Err(error) = validate_package(package) {
+                errors.push(format!("{package}: {error}"));
+                continue;
+            }
+            if already_enabled.contains(package) {
+                continue;
+            }
+            // `pm enable` without `--user` resets both the per-user and the
+            // component state. `--user 0` leaves system apps disabled again on
+            // the next boot, so the full enable form is required here.
+            match self.shell(serial, &["pm", "enable", package]).await {
+                Ok(_) => changed.push((*package).to_owned()),
+                Err(error) => errors.push(format!("{package}: {error}")),
+            }
+        }
+        (changed, errors)
     }
 
     /// Hide or restore the guest's status and navigation bars for every app.

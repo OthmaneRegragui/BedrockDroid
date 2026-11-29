@@ -231,9 +231,13 @@ pub(crate) struct LauncherSettings {
     pub(crate) gpu: GpuMode,
     /// Start windowed launches fullscreen after Android boots.
     pub(crate) fullscreen: bool,
-    /// Automatically attach scrcpy UHID input so the host mouse, keyboard, and
-    /// gamepad reach Android without manual setup.
-    pub(crate) input_integration: bool,
+    /// Use scrcpy for the Play window and UHID mouse, keyboard, and gamepad
+    /// input. This is the default: the emulator window maps mouse to touch and
+    /// does not expose real HID devices to the guest. Guest audio still reaches
+    /// the host through the emulator's audio backend in either mode.
+    pub(crate) use_scrcpy: bool,
+    /// Disable unused guest apps before Play to free RAM for the game.
+    pub(crate) freeze_apps: bool,
     /// scrcpy stream resolution and frame-rate preset.
     pub(crate) scrcpy_quality: ScrcpyQuality,
 }
@@ -243,7 +247,8 @@ impl Default for LauncherSettings {
         Self {
             gpu: GpuMode::Auto,
             fullscreen: true,
-            input_integration: true,
+            use_scrcpy: true,
+            freeze_apps: true,
             scrcpy_quality: ScrcpyQuality::Balanced,
         }
     }
@@ -385,6 +390,8 @@ pub(crate) enum Job {
         integrated_input: bool,
         /// scrcpy stream preset when `integrated_input` is set.
         scrcpy_quality: ScrcpyQuality,
+        /// Disable unused guest apps to free RAM before the target app starts.
+        freeze_apps: bool,
     },
     Stop {
         serial: String,
@@ -448,18 +455,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_default_to_integrated_input() {
+    fn settings_default_to_scrcpy_uhid_input() {
         let settings: LauncherSettings = serde_json::from_str("{}").expect("empty settings object");
-        assert!(settings.input_integration);
+        assert!(settings.use_scrcpy);
         assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Balanced);
     }
 
     #[test]
-    fn legacy_settings_enable_integrated_input() {
+    fn legacy_settings_use_scrcpy_uhid_input() {
         let settings: LauncherSettings =
             serde_json::from_str(r#"{"gpu":"auto","fullscreen":false}"#)
                 .expect("legacy settings object");
-        assert!(settings.input_integration);
+        assert!(settings.use_scrcpy);
         assert!(!settings.fullscreen);
         assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Balanced);
     }
@@ -482,10 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn explicit_opt_out_is_preserved() {
+    fn explicit_scrcpy_opt_out_is_preserved() {
         let settings: LauncherSettings =
-            serde_json::from_str(r#"{"gpu":"host","fullscreen":true,"input_integration":false}"#)
+            serde_json::from_str(r#"{"gpu":"host","fullscreen":true,"use_scrcpy":false}"#)
                 .expect("settings object");
-        assert!(!settings.input_integration);
+        assert!(!settings.use_scrcpy);
     }
 }

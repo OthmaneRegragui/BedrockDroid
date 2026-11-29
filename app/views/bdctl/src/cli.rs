@@ -281,22 +281,38 @@ pub(crate) enum EmulatorCommand {
         #[arg(long, default_value_t = 300)]
         boot_timeout_secs: u64,
     },
-    /// Boot headless and attach scrcpy with automatic UHID mouse, keyboard, and
-    /// gamepad input. scrcpy is downloaded into the project runtime when needed.
+    /// Boot the AVD and start the configured app with full UHID mouse, keyboard,
+    /// and gamepad input. Guest audio reaches the host through the emulator's
+    /// audio backend; scrcpy carries video and input only.
     Play {
         #[arg(long, value_name = "NAME")]
         avd: String,
-        /// Keep the scrcpy window out of fullscreen.
+        /// Keep the display window out of fullscreen.
         #[arg(long)]
         no_fullscreen: bool,
         #[arg(long, value_enum, default_value_t = GpuArg::Auto)]
         gpu: GpuArg,
-        /// scrcpy stream preset: smaller streams leave more CPU for the game.
+        /// scrcpy stream preset: also sets the guest panel cap for a fullscreen launch.
         #[arg(long, value_enum, default_value_t = ScrcpyQualityArg::Balanced)]
         quality: ScrcpyQualityArg,
         /// Rewrite the AVD panel to match the host monitor before booting.
         #[arg(long)]
         match_display: bool,
+        /// Use the emulator window instead of scrcpy. Keyboard works, but mouse
+        /// input is translated to touches and no UHID devices reach the guest.
+        #[arg(long)]
+        windowed: bool,
+        /// Keep unused guest apps installed and enabled. By default Play
+        /// disables them to free RAM for the game.
+        #[arg(long)]
+        no_freeze: bool,
+        #[arg(long, default_value_t = 300)]
+        boot_timeout_secs: u64,
+    },
+    /// Re-enable the guest apps that Play disabled to free RAM.
+    RestoreApps {
+        #[arg(long, value_name = "NAME", default_value = "bd-api29")]
+        avd: String,
         #[arg(long, default_value_t = 300)]
         boot_timeout_secs: u64,
     },

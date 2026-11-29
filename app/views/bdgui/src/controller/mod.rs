@@ -516,11 +516,14 @@ impl BedrockGui {
         self.run_phase = RunPhase::Starting;
         self.run_avd = Some(avd_name.clone());
         self.run_headless = self.config.headless;
-        let integrated_input = self.settings.input_integration && !self.config.headless;
+        let integrated_input = self.settings.use_scrcpy && !self.config.headless;
         self.run_integrated = integrated_input;
         self.run_input_details.clear();
         if integrated_input {
             self.run_input_details.push_str("scrcpy UHID (starting)");
+        } else if !self.config.headless {
+            self.run_input_details
+                .push_str("emulator window (keyboard only; mouse maps to touch)");
         }
         self.run_details.clear();
         self.start_job(
@@ -535,6 +538,7 @@ impl BedrockGui {
                 fullscreen: self.settings.fullscreen,
                 integrated_input,
                 scrcpy_quality: self.settings.scrcpy_quality,
+                freeze_apps: self.settings.freeze_apps,
             },
         );
     }

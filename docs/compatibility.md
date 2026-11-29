@@ -204,6 +204,20 @@ families in this table.
   produced a 1920x1080 landscape framebuffer after AVD panel normalization.
 - `-gpu auto` in headless mode crashes with `SIGSEGV` in emulator 37.2.13, so
   BedrockDroid maps headless `auto` to `swangle` before spawn.
+- Guest audio is enabled with `hw.audioOutput=yes` and no `-no-audio` flag.
+  The emulator's dedicated headless QEMU build logs `Could not init 'pa' audio
+  driver` and produces no PulseAudio stream here. Headless launches therefore
+  keep the regular QEMU binary and pass `-qemu -display none`; a booted guest
+  then appears as a `qemu-system-x86_64` sink input on the host. An isolated
+  capture of that sink input measured a 440 Hz test tone in the guest at
+  RMS 1198, confirming the emulator audio backend reaches PulseAudio. A clean
+  `emulator play` scrcpy session with no kiosk lock reproduced the same tone
+  (RMS 1198), so scrcpy mode also carries host audio through the emulator;
+  scrcpy's own audio forwarding stays off because this AVD is Android 10. An
+  earlier reading of RMS 7 was a test artifact: the kiosk lock blocked the tone
+  app from coming to the foreground. The direct emulator window maps mouse
+  clicks to touches and exposes no UHID devices, so scrcpy remains the default
+  play mode for real mouse and keyboard input.
 - `-gpu off`, `software`, `swiftshader`, `swiftshader_indirect`, and `guest`
   crashed with `SIGSEGV` during render/ColorBuffer initialization on this host
   in earlier tests. A warning about an unmap inside a protected range appeared
@@ -350,6 +364,13 @@ here.
 | 2026-11-19 | `bdctl emulator run` shutdown via `adb emu kill` | Pass; exit status 0, no new files in `/tmp/android-iz` |
 | 2026-11-19 | `run-ui.sh` menu and saved-config quick run through a pty | Pass; booted, screenshot captured, menu returned, quit 0, UI temp removed |
 | 2026-11-19 | `cargo fmt --check`, clippy, workspace tests | Pass |
+| 2026-11-27 | Guest audio output on API 29 Play x86_64 | Pass; `hw.audioOutput=yes`, no `-no-audio`, windowed launch reaches PulseAudio |
+| 2026-11-27 | Headless launch with `-qemu -display none` | Pass; boot completed, no PulseAudio init failure, `qemu-system-x86_64` sink input present |
+| 2026-11-28 | Guest 440 Hz tone through `emulator play` scrcpy mode | Pass; isolated sink capture RMS 1198 with 440 Hz component; earlier RMS 7 result traced to kiosk lock blocking the tone app |
+| 2026-11-28 | Guest 440 Hz tone through `emulator play` windowed mode | Pass; isolated sink capture RMS 1198 with 440 Hz component |
+| 2026-11-28 | Play-time app freeze on API 29 | Pass; 30 unused packages disabled, Google Search/IME/launcher/YouTube/Gmail processes absent from `dumpsys meminfo`, GMS and Minecraft retained, game still resumed |
+| 2026-11-28 | `bdctl emulator restore-apps --avd bd-api29` | Pass; disabled-package count dropped from 36 to 6 (remaining six are pre-existing image defaults), state persisted across reboot |
+| 2026-11-28 | Play color and volume tuning on API 29 | Pass; guest brightness 255, music/system/notification volumes 15, host qemu sink input 150% and unmuted, `color-range=full`/`color-space=bt709` accepted by the scrcpy encoder, no launcher process while Minecraft resumed |
 
 ## Compatibility policy
 

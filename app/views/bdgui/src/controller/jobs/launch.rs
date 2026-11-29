@@ -4,13 +4,13 @@ use super::support::{device_summary, display_error, exit_summary, report_stage, 
 use crate::model::Event;
 use bd_home::Home;
 use eframe::egui;
-use emulator_android::{GpuMode, LaunchOptions, PlayEvent, PlayOptions, ScrcpyQuality};
+use emulator_android::{GpuMode, LaunchOptions, PlayEvent, PlayMode, PlayOptions, ScrcpyQuality};
 use std::sync::mpsc;
 use std::time::Duration;
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub(super) fn launch_job(
     home: &Home,
     tx: &mpsc::Sender<Event>,
@@ -23,6 +23,7 @@ pub(super) fn launch_job(
     fullscreen: bool,
     integrated_input: bool,
     scrcpy_quality: ScrcpyQuality,
+    freeze_apps: bool,
 ) {
     let result = launch_emulator(
         home,
@@ -36,13 +37,14 @@ pub(super) fn launch_job(
         fullscreen,
         integrated_input,
         scrcpy_quality,
+        freeze_apps,
     );
     if let Err(message) = result {
         let _ = tx.send(Event::Failed(message));
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn launch_emulator(
     home: &Home,
     tx: &mpsc::Sender<Event>,
@@ -55,6 +57,7 @@ fn launch_emulator(
     fullscreen: bool,
     integrated_input: bool,
     scrcpy_quality: ScrcpyQuality,
+    freeze_apps: bool,
 ) -> Result<(), String> {
     let mut auto_gaming = false;
     if integrated_input && !headless {
@@ -82,6 +85,7 @@ fn launch_emulator(
                 auto_run,
                 fullscreen,
                 scrcpy_quality,
+                freeze_apps,
             );
         }
         auto_gaming = true;
@@ -341,6 +345,7 @@ fn launch_integrated(
     auto_run: Option<&str>,
     fullscreen: bool,
     scrcpy_quality: ScrcpyQuality,
+    freeze_apps: bool,
 ) -> Result<(), String> {
     report_stage(tx, format!("Starting Android Emulator with AVD `{avd}`"))?;
     let options = PlayOptions {
@@ -355,6 +360,8 @@ fn launch_integrated(
         gpu,
         fullscreen,
         scrcpy_quality,
+        mode: PlayMode::Scrcpy,
+        freeze_apps,
         handle_ctrl_c: false,
     };
     let runtime = tokio_runtime()?;
@@ -405,17 +412,21 @@ fn launch_integrated(
 
         match result {
             Ok(report) => {
-                let scrcpy_code = report
-                    .scrcpy_exit_code
-                    .map_or_else(|| "no exit code".to_owned(), |code| format!("code {code}"));
                 let success = report.scrcpy_exit_code.is_none_or(|code| code == 0)
                     && report.emulator.exit_success;
+                let frontend = match report.mode {
+                    PlayMode::Windowed => "Direct play session ended".to_owned(),
+                    PlayMode::Scrcpy => format!(
+                        "Integrated play session ended (scrcpy {})",
+                        report.scrcpy_exit_code.map_or_else(
+                            || "no exit code".to_owned(),
+                            |code| format!("code {code}")
+                        )
+                    ),
+                };
                 let _ = tx.send(Event::Stopped {
                     success,
-                    details: format!(
-                        "Integrated play session ended (scrcpy {scrcpy_code}). {}",
-                        exit_summary(&report.emulator)
-                    ),
+                    details: format!("{frontend}. {}", exit_summary(&report.emulator)),
                 });
             }
             Err(error) => {

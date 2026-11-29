@@ -270,11 +270,14 @@ The verified installation is Android 10 (API 29),
 Headless sessions request `swangle` when `auto` was selected: the emulator's
 headless `auto` path crashed with `SIGSEGV` on emulator 37.2.13, while `swangle`
 booted reliably. Windowed `auto`, `host`, and `lavapipe` launches have also been
-verified. The launch arguments are `-avd bd-api29 -no-snapshot -no-audio
--no-boot-anim -netfast -accel on -gpu swangle -no-metrics -camera-back none
--camera-front none`; `-netfast` keeps the guest network unthrottled. Boot
-completed in roughly 16-30 seconds on the development
-host.
+verified. The launch arguments are `-avd bd-api29 -no-snapshot -no-boot-anim
+-netfast -accel on -gpu swangle -no-metrics -camera-back none -camera-front none`;
+`-netfast` keeps the guest network unthrottled. Headless launches append
+`-qemu -display none` instead of `-no-window`: the emulator's dedicated headless
+QEMU build cannot initialize PulseAudio on this host, which silently leaves the
+guest muted. The regular QEMU binary with QEMU-level display suppression keeps
+guest audio connected to the host sink. Boot completed in roughly 16-30 seconds
+on the development host.
 
 ## Data flow: shell UI
 
@@ -477,36 +480,73 @@ Once Minecraft launches, Play pins the Minecraft task with `am task lock`, so
 pinned lock-task mode blanks the status bar, hides notifications and heads-up
 alerts, blocks shade expansion, and disables Home, Recents, and Back. Android's
 built-in long-press Back+Recents escape remains available, so the pin is a
-strong guard rail rather than a device-owner lockdown; closing the scrcpy
-window shuts the emulator down. Gaming mode adds pointer capture and a wildcard
-guest bar override.
+strong guard rail rather than a device-owner lockdown; closing the play window
+shuts the emulator down. Gaming mode adds pointer capture and a wildcard guest
+bar override.
 
-Automatic input integration is the default for non-headless GUI launches and
-is available as `bdctl emulator play`. The launcher first looks for scrcpy in
-the project runtime and on `PATH`; if it is missing or older than 3, the latest
-official release is downloaded into `runtime/scrcpy/<version>` and verified
-against the SHA-256 digest published by GitHub. The launcher then boots the
-emulator headless and attaches a scrcpy client with `--keyboard=uhid`,
-`--mouse=uhid`, and, on scrcpy 3+, `--gamepad=uhid`; the window opens fullscreen
-when the launcher setting is on. Android therefore sees real UHID input devices
-instead of the emulator window's keyboard and touch translation. Audio is
-disabled because AVDs are created with `hw.audioOutput=no` and the emulator runs
-with `-no-audio`. The stream preset is selectable in Settings and through
-`bdctl emulator play --quality`: performance (960 px / 30 fps / 6 Mbps),
-balanced (1280 px / 60 fps / 12 Mbps, default), high (1920 px / 60 fps /
-32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The guest encodes the stream in
-software, so a larger stream steals vCPU time from the game and adds latency.
-Fullscreen integrated launches also rewrite the AVD panel to the monitor aspect
+`bdctl emulator play` and the GUI's Play action use scrcpy by default. The
+launcher first looks for scrcpy in the project runtime and on `PATH`; if it is
+missing or older than 3, the latest official release is downloaded into
+`runtime/scrcpy/<version>` and verified against the SHA-256 digest published by
+GitHub. It boots the emulator headless and attaches a scrcpy client with
+`--keyboard=uhid`, `--mouse=uhid`, and, on scrcpy 3+, `--gamepad=uhid`, so
+Android sees real UHID devices rather than the emulator window's keyboard and
+touch translation. The guest boots with `hw.audioOutput=yes`, no `-no-audio`
+flag, and headless launches keep the regular QEMU binary with `-qemu -display
+none`, so guest audio reaches the host PulseAudio sink through the emulator
+even though scrcpy itself carries video and input only (its own capture path
+needs Android 11+ and this AVD is Android 10). The video preset is selectable
+in Settings and through `bdctl emulator play --quality`: performance (960 px /
+30 fps / 6 Mbps), balanced (1280 px / 60 fps / 12 Mbps, default), high (1920 px /
+60 fps / 32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The guest encodes the
+stream in software, so a larger stream steals vCPU time from the game and adds
+latency. Fullscreen launches also rewrite the AVD panel to the monitor aspect
 ratio, capped by the preset (Performance 1280x800, Balanced/High 1920x1080,
-Ultra 2560x1600), so the guest fills the display instead of letterboxing and
-Ultra avoids upscaling a 1080p stream to a 4K monitor. `emulator play`
-resolves `--gpu auto` to the host GPU; only `emulator run --headless` keeps the
-conservative swangle default.
-If the download fails and no scrcpy is available, the launcher logs the error
-and falls back to the emulator window, entering gaming mode automatically after
-boot (pointer capture plus immersive bars) so the mouse and keyboard are
-game-ready without a manual toggle; gamepad forwarding still requires scrcpy
-3+. Nothing is installed system-wide.
+Ultra 2560x1600), so the display fills the monitor instead of letterboxing.
+`emulator play` resolves `--gpu auto` to the host GPU; only `emulator run
+--headless` keeps the conservative swangle default.
+
+`bdctl emulator play --windowed` and the GUI's "scrcpy UHID mouse, keyboard, and
+gamepad" checkbox off use the emulator window instead. Keyboard input works,
+but the emulator window maps mouse clicks to touches and no UHID devices reach
+the guest, so games that expect a real mouse will not see one. This mode is a
+fallback for when scrcpy cannot be installed. If scrcpy is missing on a default
+launch, the launcher logs the error and boots the emulator window, entering
+gaming mode automatically after boot (pointer capture plus immersive bars).
+Nothing is installed system-wide.
+
+Play also normalizes picture and sound before the game comes forward. The
+guest display is pinned to `screen_brightness=255` with automatic brightness and
+Night Light off — the scanned image shipped at 102/255, which crushed shadow
+detail in every captured frame. scrcpy 2+ requests `color-range=full` and
+`color-space=bt709` from the H.264 encoder so all 8-bit luma levels are used and
+gradual transitions band less. Guest `volume_music`, `volume_system`, and
+`volume_notification` are set to 15, and the emulator's PulseAudio sink input on
+the host is set to 150% and unmuted with `pactl`; a missing or failing `pactl`
+only produces a warning. Together these bring gameplay audio up to the level of
+other desktop applications.
+
+Before starting the target app, Play reclaims guest RAM by disabling apps that
+a single-game kiosk does not need: Google Search and its interactor, the Latin
+IME, launcher, Dialer, Messages, Gmail, Maps, YouTube, Play Books/Music/Movies,
+Deskclock, Camera, Print Spooler, Cell Broadcast, Traceur, AR Core, and others.
+Google Play services (`com.google.android.gms`), the Play Store
+(`com.android.vending`), Minecraft, and all core Android services are left
+untouched. `pm disable-user` is persistent for the owner user, so the apps stay
+frozen across subsequent boots; Play skips packages that are already disabled.
+`am kill-all` and `pm trim-caches 64M` run after disabling so cached processes
+release their pages immediately. Play additionally runs `am force-stop` on the
+home-launcher packages (`com.google.android.apps.nexuslauncher` and
+`com.android.launcher3`) every session, including when app freezing is off, so
+the launcher cannot remain resident behind the pinned game. `tune_interactive` also caps
+`background_process_limit` to one and turns off account sync and Wi-Fi scanning
+for the same reason. Kernel-level tuning (zram, lowmemorykiller sysfs) is not
+available: this is a user build with an unprivileged ADB shell, so the app-layer
+freeze is the effective control. Pass `bdctl emulator play --no-freeze` to keep
+all apps enabled, or run `bdctl emulator restore-apps --avd NAME` to re-enable
+the frozen set. Restore uses `pm enable` without `--user`, which is the form
+that persists for system apps, and waits for PackageManagerService to flush its
+state before shutting the guest down.
 
 Long-session responsiveness is improved without claiming a new renderer: the
 launcher disables boot animations and metrics, disables both cameras, keeps the

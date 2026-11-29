@@ -165,11 +165,20 @@ impl BedrockGui {
                         .changed();
                     ui.end_row();
 
-                    ui.label("Host input");
-                    input_changed = ui
+                    ui.label("Play input");
+                    input_changed |= ui
                         .checkbox(
-                            &mut self.settings.input_integration,
-                            "Auto-integrate mouse, keyboard, and gamepad",
+                            &mut self.settings.use_scrcpy,
+                            "scrcpy UHID mouse, keyboard, and gamepad (recommended)",
+                        )
+                        .changed();
+                    ui.end_row();
+
+                    ui.label("Guest RAM");
+                    input_changed |= ui
+                        .checkbox(
+                            &mut self.settings.freeze_apps,
+                            "Freeze unused apps before Play (recommended)",
                         )
                         .changed();
                     ui.end_row();
@@ -218,7 +227,15 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Fullscreen applies to the scrcpy play window, or to the emulator window in fallback mode. In integrated mode the guest panel is resized to the monitor aspect ratio and capped by the selected quality preset (Performance 1280x800, Balanced/High 1920x1080, Ultra 2560x1600). Use the host window manager to leave fullscreen.",
+                    "Play uses scrcpy by default so Android sees real UHID mouse, keyboard, and gamepad devices. Guest audio reaches the host through the emulator's audio backend in both modes; scrcpy carries video and input only. Uncheck to use the emulator window instead: keyboard works, but mouse clicks map to touches and no UHID devices reach the guest. Fullscreen applies to the selected window. When the panel is matched to the monitor it is capped by the quality preset (Performance 1280x800, Balanced/High 1920x1080, Ultra 2560x1600). Use the host window manager to leave fullscreen.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Every Play session pins the guest panel to full brightness, requests a full-range BT.709 stream for smoother dark gradients, force-stops the Android home launcher, maxes guest audio streams, and raises the emulator's host volume to 150%. Freeze unused apps additionally disables Search, the IME, mail, maps, YouTube, and other non-game packages for the owner user, freeing guest RAM. Google Play services, the Play Store, and the game stay enabled. App freezing persists across boots; uncheck the option and use `bdctl emulator restore-apps` to bring those apps back.",
                 )
                 .small()
                 .color(MUTED),
@@ -234,7 +251,7 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Automatic input integration boots Android headless and opens scrcpy fullscreen, forwarding the host mouse, keyboard, and gamepad as UHID devices. scrcpy is downloaded into the project runtime on first Play; a system scrcpy on PATH is also used. scrcpy 3 or newer adds gamepad forwarding; without it, the launcher falls back to the emulator window and turns on pointer capture automatically.",
+                    "Scrcpy mode boots Android headless and opens scrcpy, forwarding the host mouse, keyboard, and gamepad as UHID devices. scrcpy is downloaded into the project runtime on first use; a system scrcpy on PATH is also used. scrcpy 3 or newer adds gamepad forwarding. Without scrcpy, Play falls back to the emulator window, where the keyboard works but mouse clicks become touches. Guest audio reaches the host through the emulator in either mode.",
                 )
                 .small()
                 .color(MUTED),

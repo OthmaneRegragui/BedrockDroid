@@ -38,6 +38,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             fullscreen,
             integrated_input,
             scrcpy_quality,
+            freeze_apps,
         } => launch_job(
             home,
             tx,
@@ -50,6 +51,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             fullscreen,
             integrated_input,
             scrcpy_quality,
+            freeze_apps,
         ),
         Job::Stop { serial, pid } => finish(home, tx, stop_job(home, tx, &serial, pid)),
         Job::GamingMode {

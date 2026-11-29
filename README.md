@@ -41,8 +41,12 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | Android 10 (API 29) Google Play x86_64 boot and ADB | Working |
 | Selectable renderers (`auto`, `host`, `swangle`, `lavapipe`, ...) | Working |
 | Orientation locking, per-AVD auto-run, package-scoped immersive bars, kiosk task pinning | Working |
+| Guest audio output to the host PulseAudio sink (windowed and headless) | Working |
 | Native launcher (`bdgui`) | Working |
-| Automatic host input (mouse, keyboard, gamepad via scrcpy UHID) | Implemented; scrcpy is downloaded automatically, 3+ for gamepad |
+| `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
+| Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
+| Play-time app freezing to reclaim guest RAM | Working; `--no-freeze` opts out, `emulator restore-apps` re-enables |
+| Play-time color and volume tuning | Working; full-brightness guest, full-range stream, max guest streams, 150% host sink |
 | Tauri UI, display embedding, custom input remapping | Not implemented |
 | Play sign-in, Play certification, Play Integrity | Not implemented or verified |
 | Minecraft delivery or execution | Not verified |
@@ -65,13 +69,15 @@ verified versions, and known rendering failures.
 - Rust 1.98.0 or newer via `rustup`. The repository pins the toolchain in
   `rust-toolchain.toml`.
 - A Wayland or X11 desktop session to use `bdgui`.
-- `scrcpy` 3 or newer for automatic input integration. The GUI and
-  `bdctl emulator play` download the latest official scrcpy release into the
-  project runtime on first use; a system scrcpy on `PATH` is used when it is
-  new enough. scrcpy 2 supports UHID keyboard and mouse; the gamepad flag needs
-  3. If the download fails and no scrcpy is available, the GUI falls back to the
-  emulator window and enables pointer capture automatically; host keyboard and
-  mouse work, but gamepads are not forwarded.
+- `scrcpy` 3 or newer for UHID input integration. Play downloads the latest
+  official scrcpy release into the project runtime on first use unless the GUI's
+  "scrcpy UHID mouse, keyboard, and gamepad" option is off or
+  `bdctl emulator play --windowed` is passed. A system scrcpy on `PATH` is used
+  when it is new enough. scrcpy 2 supports UHID keyboard and mouse; gamepad
+  forwarding needs 3. Guest audio reaches the host through the emulator in
+  either mode; scrcpy carries video and input only. Without scrcpy, Play falls
+  back to the emulator window, where the keyboard works but mouse clicks map to
+  touches and gamepads are not forwarded.
 - `whiptail` or `dialog` if you use the shell UI fallback.
 - No system Android SDK, AVD, emulator, or ADB installation is required. All
   components are provisioned into the project home from official repositories
@@ -137,13 +143,24 @@ $B emulator avd create \
 # 6. Launch it windowed; the command stays attached until the window closes or Ctrl-C
 $B emulator run --avd bd-api29 --gpu auto
 
-# Input-integrated alternative: headless emulator + scrcpy UHID mouse,
-# keyboard, and gamepad (scrcpy is downloaded automatically when needed).
-# `auto` resolves to the host GPU here. `--quality` picks the stream preset:
-# performance (960 px / 30 fps / 6 Mbps), balanced (1280 px / 60 fps /
-# 12 Mbps, default), high (1920 px / 60 fps / 32 Mbps), or ultra
-# (2560 px / 60 fps / 48 Mbps).
+# Play boots headless, attaches scrcpy for real UHID mouse, keyboard, and
+# gamepad input, and starts the configured app. Guest audio reaches the host
+# through the emulator. `--quality` caps the guest panel used by fullscreen
+# launches: performance 1280x800, balanced/high 1920x1080, ultra 2560x1600.
 $B emulator play --avd bd-api29 --gpu auto --quality balanced
+
+# Optional: use the emulator window instead. Keyboard works, but mouse clicks
+# map to touches and no UHID devices reach the guest.
+$B emulator play --avd bd-api29 --windowed --gpu auto --quality balanced
+
+# Play also disables unused guest apps (Search, IME, launcher, mail, maps,
+# YouTube, ...) before starting the game, freeing several hundred MB of RAM,
+# force-stops the Android home launcher, pins the guest panel to full brightness,
+# requests a full-range BT.709 stream, maxes guest audio streams, and raises the
+# emulator's host sink to 150%. Google Play services, Play Store, and the game
+# are left enabled. Opt out of app freezing with --no-freeze, and re-enable the
+# frozen apps later with:
+$B emulator restore-apps --avd bd-api29
 
 # Headless alternative (auto maps to swangle in headless mode)
 $B emulator run --avd bd-api29 --headless --gpu auto
@@ -159,8 +176,8 @@ status and navigation bars only while Minecraft is in front; other apps keep
 them. It also pins Minecraft's task to the screen: the status bar is blanked,
 notifications and heads-up alerts are hidden, the shade cannot be opened, and
 Home, Recents, and Back are disabled. Android's long-press Back+Recents escape
-still works, and closing the scrcpy window ends the session.
-Settings exposes the scrcpy stream quality, and fullscreen mode rewrites the
+still works, and closing the play window ends the session. Settings exposes
+the scrcpy stream quality and a UHID input toggle; fullscreen mode rewrites the
 guest panel to the monitor aspect ratio so the game fills the screen.
 
 To read a license without installing anything, use the matching

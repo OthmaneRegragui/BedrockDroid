@@ -322,6 +322,47 @@ pub fn terminate_process(pid: u32) -> Result<(), EmulatorError> {
     }
 }
 
+/// Build the emulator argv vector.
+///
+/// Headless sessions keep the regular QEMU binary and suppress its display at
+/// the QEMU layer. The emulator's dedicated `-no-window` path selects a smaller
+/// headless QEMU build whose PulseAudio backend fails to initialize here, which
+/// silently leaves the guest without audio output. `-qemu` must be the last
+/// emulator-level argument; everything after it is forwarded to QEMU verbatim.
+pub(crate) fn build_launch_args(options: &LaunchOptions, port: u16, gpu: GpuMode) -> Vec<String> {
+    let mut args = vec![
+        "-avd".to_owned(),
+        options.avd.clone(),
+        "-port".to_owned(),
+        port.to_string(),
+        "-no-snapshot".to_owned(),
+        "-no-boot-anim".to_owned(),
+        "-netfast".to_owned(),
+        "-accel".to_owned(),
+        "on".to_owned(),
+        "-gpu".to_owned(),
+        gpu.id().to_owned(),
+        "-no-metrics".to_owned(),
+        "-camera-back".to_owned(),
+        "none".to_owned(),
+        "-camera-front".to_owned(),
+        "none".to_owned(),
+        "-verbose".to_owned(),
+    ];
+    if let Some(memory) = options.memory_mib {
+        args.push("-memory".to_owned());
+        args.push(memory.to_string());
+    }
+    if let Some(cpus) = options.cpus {
+        args.push("-cores".to_owned());
+        args.push(cpus.to_string());
+    }
+    if options.headless {
+        args.extend(["-qemu".to_owned(), "-display".to_owned(), "none".to_owned()]);
+    }
+    args
+}
+
 /// Start the official emulator with project-local state and logs.
 pub fn start(home: &Home, options: &LaunchOptions) -> Result<RunningEmulator, EmulatorError> {
     home.ensure_layout()?;
@@ -364,33 +405,7 @@ pub fn start(home: &Home, options: &LaunchOptions) -> Result<RunningEmulator, Em
     };
 
     let mut command = Command::new(&installation.executable);
-    command
-        .arg("-avd")
-        .arg(&options.avd)
-        .arg("-port")
-        .arg(port.to_string())
-        .arg("-no-snapshot")
-        .arg("-no-boot-anim")
-        .arg("-netfast")
-        .arg("-accel")
-        .arg("on")
-        .arg("-gpu")
-        .arg(gpu.id())
-        .arg("-no-metrics")
-        .arg("-camera-back")
-        .arg("none")
-        .arg("-camera-front")
-        .arg("none")
-        .arg("-verbose");
-    if options.headless {
-        command.arg("-no-window");
-    }
-    if let Some(memory) = options.memory_mib {
-        command.arg("-memory").arg(memory.to_string());
-    }
-    if let Some(cpus) = options.cpus {
-        command.arg("-cores").arg(cpus.to_string());
-    }
+    command.args(build_launch_args(options, port, gpu));
 
     let stdout = create_private_file(&paths.stdout_log)?;
     let stderr = create_private_file(&paths.stderr_log)?;

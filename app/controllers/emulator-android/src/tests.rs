@@ -1,7 +1,7 @@
 //! Unit and ignored end-to-end tests for the emulator backend.
 
 use crate::avd::{align_panel_orientation_file, avd_config_text, parse_ini};
-use crate::launch::{find_free_port, validate_port};
+use crate::launch::{build_launch_args, find_free_port, validate_port};
 use crate::*;
 use bd_home::{AndroidEnvironment, Home};
 use std::collections::BTreeMap;
@@ -203,6 +203,41 @@ fn avds_enable_audio_output() {
     let config = avd_config_text(&spec);
     assert!(config.contains("hw.audioOutput=yes\n"));
     assert!(config.contains("hw.audioInput=no\n"));
+}
+
+fn launch_options(headless: bool) -> LaunchOptions {
+    LaunchOptions {
+        avd: "audio-avd".to_owned(),
+        headless,
+        gpu: GpuMode::Swangle,
+        memory_mib: None,
+        cpus: None,
+        port: 5554,
+        boot_timeout: Duration::from_secs(30),
+        fullscreen: false,
+    }
+}
+
+#[test]
+fn headless_launches_keep_the_audio_backend() {
+    // The emulator's `-no-window` path selects a headless QEMU build that
+    // cannot initialize PulseAudio here. Suppress the display at the QEMU
+    // layer instead so the guest still reaches the host audio sink.
+    let args = build_launch_args(&launch_options(true), 5554, GpuMode::Swangle);
+    assert!(args.iter().any(|arg| arg == "-qemu"));
+    assert!(args.iter().any(|arg| arg == "-display"));
+    assert!(args.iter().any(|arg| arg == "none"));
+    assert!(!args.iter().any(|arg| arg == "-no-window"));
+    assert!(!args.iter().any(|arg| arg == "-no-audio"));
+}
+
+#[test]
+fn windowed_launches_do_not_forward_display_args() {
+    let args = build_launch_args(&launch_options(false), 5554, GpuMode::Swangle);
+    assert!(!args.iter().any(|arg| arg == "-qemu"));
+    assert!(!args.iter().any(|arg| arg == "-display"));
+    assert!(!args.iter().any(|arg| arg == "-no-window"));
+    assert!(!args.iter().any(|arg| arg == "-no-audio"));
 }
 
 #[test]

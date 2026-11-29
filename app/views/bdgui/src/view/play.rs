@@ -410,16 +410,16 @@ impl BedrockGui {
                     .small()
                     .color(MUTED),
                 );
-                let integration = if self.settings.input_integration {
+                let integration = if self.settings.use_scrcpy {
                     match self.status.scrcpy_major {
-                        Some(3..) => "Input integration: automatic (mouse, keyboard, gamepad)",
+                        Some(3..) => "Play display: scrcpy UHID (mouse, keyboard, gamepad)",
                         Some(_) => {
-                            "Input integration: automatic (mouse and keyboard; scrcpy 3+ adds gamepad)"
+                            "Play display: scrcpy UHID (mouse and keyboard; scrcpy 3+ adds gamepad)"
                         }
-                        None => "Input integration: scrcpy downloads automatically on first Play",
+                        None => "Play display: scrcpy downloads automatically on first Play",
                     }
                 } else {
-                    "Input integration: emulator window only"
+                    "Play display: emulator window (keyboard only; mouse maps to touch)"
                 };
                 ui.label(egui::RichText::new(integration).small().color(MUTED));
                 let reason = if busy {

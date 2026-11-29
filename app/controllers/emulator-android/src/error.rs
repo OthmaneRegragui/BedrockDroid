@@ -55,7 +55,7 @@ pub enum EmulatorError {
     Display(String),
 
     #[error(
-        "scrcpy was not found in the project runtime or on PATH; automatic input integration downloads it on first Play, or install it with `sudo dnf install scrcpy`"
+        "scrcpy was not found in the project runtime or on PATH; Play downloads it on first use, or install it with `sudo dnf install scrcpy`"
     )]
     ScrcpyMissing,
 

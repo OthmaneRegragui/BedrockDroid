@@ -5,7 +5,7 @@ use crate::commands::format::print_adb_info;
 use anyhow::{Context, Result, bail};
 use bd_home::Home;
 use emulator_android::{
-    AvdSpec, AvdSummary, GpuMode, LaunchOptions, PlayEvent, PlayOptions, ScrcpyQuality,
+    AvdSpec, AvdSummary, GpuMode, LaunchOptions, PlayEvent, PlayMode, PlayOptions, ScrcpyQuality,
 };
 use provision::android::AndroidTag;
 use provision::emulator as provision_emulator;
@@ -285,6 +285,8 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             gpu,
             quality,
             match_display,
+            windowed,
+            no_freeze,
             boot_timeout_secs,
         } => {
             let summary = emulator_android::list_avds(home)?
@@ -299,29 +301,32 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 .auto_run_package
                 .clone()
                 .filter(|package| !package.trim().is_empty());
-            if emulator_android::find_scrcpy_in(home)
-                .ok()
-                .is_none_or(|found| found.major < 3)
-            {
+            if windowed {
+                println!("Play mode: emulator window (keyboard only; mouse maps to touch)");
+            } else {
+                if emulator_android::find_scrcpy_in(home)
+                    .ok()
+                    .is_none_or(|found| found.major < 3)
+                {
+                    println!(
+                        "Scrcpy mode: downloading the latest scrcpy into the project runtime..."
+                    );
+                }
+                let ensured = provision::scrcpy::ensure(home)
+                    .context("could not prepare the scrcpy input bridge")?;
+                if let Some(warning) = ensured.warning {
+                    eprintln!("warning: {warning}");
+                }
                 println!(
-                    "Automatic input integration: downloading the latest scrcpy into the project \
-                     runtime..."
+                    "Input bridge: scrcpy {}.x ({})",
+                    ensured.installation.major,
+                    if ensured.installation.major >= 3 {
+                        "mouse, keyboard, gamepad"
+                    } else {
+                        "mouse and keyboard"
+                    }
                 );
             }
-            let ensured = provision::scrcpy::ensure(home)
-                .context("could not prepare the scrcpy input bridge")?;
-            if let Some(warning) = ensured.warning {
-                eprintln!("warning: {warning}");
-            }
-            println!(
-                "Input bridge: scrcpy {}.x ({})",
-                ensured.installation.major,
-                if ensured.installation.major >= 3 {
-                    "mouse, keyboard, gamepad"
-                } else {
-                    "mouse and keyboard"
-                }
-            );
             let scrcpy_quality: ScrcpyQuality = quality.into();
             let options = PlayOptions {
                 avd,
@@ -333,6 +338,12 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 gpu: gpu.into(),
                 fullscreen: !no_fullscreen,
                 scrcpy_quality,
+                mode: if windowed {
+                    PlayMode::Windowed
+                } else {
+                    PlayMode::Scrcpy
+                },
+                freeze_apps: !no_freeze,
                 handle_ctrl_c: true,
             };
             let report = emulator_android::play(home, &options, |event| match event {
@@ -375,12 +386,18 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 }
             })
             .await?;
+            let frontend = match report.mode {
+                PlayMode::Windowed => "emulator window".to_owned(),
+                PlayMode::Scrcpy => format!(
+                    "scrcpy ({})",
+                    match report.scrcpy_exit_code {
+                        Some(code) => format!("exit code {code}"),
+                        None => "closed".to_owned(),
+                    }
+                ),
+            };
             println!(
-                "Play session ended: scrcpy {}, emulator {}",
-                match report.scrcpy_exit_code {
-                    Some(code) => format!("exit code {code}"),
-                    None => "closed".to_owned(),
-                },
+                "Play session ended: {frontend}, emulator {}",
                 match report.emulator.exit_code {
                     Some(code) => format!("exit code {code}"),
                     None => "closed".to_owned(),
@@ -391,6 +408,42 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 bail!("scrcpy did not exit successfully");
             }
             if !report.emulator.exit_success {
+                bail!("Android Emulator did not exit successfully");
+            }
+            Ok(())
+        }
+        EmulatorCommand::RestoreApps {
+            avd,
+            boot_timeout_secs,
+        } => {
+            let launch = LaunchOptions {
+                avd: avd.clone(),
+                headless: true,
+                gpu: GpuMode::Swangle,
+                memory_mib: None,
+                cpus: None,
+                port: 0,
+                boot_timeout: Duration::from_secs(boot_timeout_secs),
+                fullscreen: false,
+            };
+            let mut running = emulator_android::start(home, &launch)?;
+            let serial = running.serial().to_owned();
+            let adb = emulator_android::isolated_adb(home)?;
+            running
+                .wait_for_boot(&adb, Duration::from_secs(boot_timeout_secs))
+                .await?;
+            let (changed, errors) = adb
+                .enable_packages(&serial, emulator_android::PLAY_FREEZE_PACKAGES)
+                .await;
+            println!("Re-enabled {} guest apps.", changed.len());
+            for error in errors {
+                eprintln!("warning: could not re-enable an app: {error}");
+            }
+            // PackageManagerService writes component state asynchronously. Give
+            // it time to flush before `adb emu kill` stops the guest.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let exit = running.shutdown(&adb).await?;
+            if !exit.exit_success {
                 bail!("Android Emulator did not exit successfully");
             }
             Ok(())

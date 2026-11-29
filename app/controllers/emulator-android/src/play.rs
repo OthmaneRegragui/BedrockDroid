@@ -128,7 +128,66 @@ impl ScrcpyQuality {
     }
 }
 
+/// Apps that are not needed for a single-game kiosk session. Disabling these
+/// reclaims several hundred MB of guest RAM; Google Play services, the Play
+/// Store, Minecraft, and all core Android services are left untouched.
+pub const PLAY_FREEZE_PACKAGES: &[&str] = &[
+    "com.google.android.googlequicksearchbox",
+    "com.google.android.inputmethod.latin",
+    "com.android.dialer",
+    "com.google.android.apps.messaging",
+    "com.google.android.gm",
+    "com.google.android.apps.maps",
+    "com.google.android.youtube",
+    "com.google.android.videos",
+    "com.google.android.music",
+    "com.google.android.deskclock",
+    "com.google.android.calendar",
+    "com.google.android.apps.docs",
+    "com.android.printspooler",
+    "com.android.cellbroadcastreceiver",
+    "com.android.smspush",
+    "com.android.traceur",
+    "com.android.dynsystem",
+    "com.android.managedprovisioning",
+    "com.android.emulator.multidisplay",
+    "com.google.ar.core",
+    "com.google.android.contactkeys",
+    "com.google.android.onetimeinitializer",
+    "com.google.android.partnersetup",
+    "com.google.android.syncadapters.contacts",
+    "com.google.android.soundpicker",
+    "com.google.android.markup",
+    "com.google.android.apps.tachyon",
+    "com.android.camera2",
+    "com.android.musicfx",
+    "com.google.android.apps.nexuslauncher",
+];
+
+/// Home-screen packages evicted from memory whenever Play takes over, even if
+/// app freezing is disabled. `pm disable-user` alone can leave a running
+/// launcher resident until the next process kill.
+pub const PLAY_STOP_LAUNCHERS: &[&str] = &[
+    "com.google.android.apps.nexuslauncher",
+    "com.android.launcher3",
+];
+
+/// Display and input backend used by a play session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayMode {
+    /// Boot the emulator headless and attach scrcpy for video and UHID input.
+    /// Guest audio still reaches the host through the emulator's audio backend;
+    /// scrcpy itself carries video and input only.
+    #[default]
+    Scrcpy,
+    /// Use the emulator's own window instead. Host keyboard works, but mouse
+    /// input is translated to touches and no UHID devices reach the guest.
+    Windowed,
+}
+
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct PlayOptions {
     pub avd: String,
     pub orientation: String,
@@ -137,14 +196,20 @@ pub struct PlayOptions {
     /// Rewrite the AVD panel before launching when it differs from the plan.
     pub update_resolution: bool,
     pub boot_timeout: Duration,
-    /// Renderer for the headless emulator; `Auto` resolves to `Host`.
+    /// Renderer for the emulator; `Auto` resolves to `Host`.
     pub gpu: GpuMode,
-    /// Open the scrcpy window fullscreen. Only affects the scrcpy client.
+    /// Open the display fullscreen: the scrcpy window in scrcpy mode, or the
+    /// emulator window in direct mode.
     pub fullscreen: bool,
     /// scrcpy stream resolution and frame-rate preset.
     pub scrcpy_quality: ScrcpyQuality,
-    /// Treat SIGINT as a request to close scrcpy and shut the emulator down.
-    /// The GUI disables this so it does not install a process-wide handler.
+    /// Which frontend owns the display and host input.
+    pub mode: PlayMode,
+    /// Disable apps that a single-game kiosk session does not need, freeing
+    /// guest RAM before the target app starts.
+    pub freeze_apps: bool,
+    /// Treat SIGINT as a request to close the frontend and shut the emulator
+    /// down. The GUI disables this so it does not install a process-wide handler.
     pub handle_ctrl_c: bool,
 }
 
@@ -177,14 +242,62 @@ pub enum PlayEvent {
 pub struct PlayReport {
     pub avd: String,
     pub serial: String,
+    pub mode: PlayMode,
     pub scrcpy_version: String,
     pub scrcpy_exit_code: Option<i32>,
     pub emulator: EmulatorExit,
 }
 
+/// Raise the host-side volume of the emulator's PulseAudio sink input.
+///
+/// The guest streams are already at maximum; this closes the remaining gap to
+/// the volume the rest of the desktop plays at. `pactl` is optional, so a
+/// missing or unsuccessful utility only produces a warning.
+async fn boost_host_audio() -> Result<usize, String> {
+    let output = tokio::process::Command::new("pactl")
+        .args(["list", "sink-inputs"])
+        .output()
+        .await
+        .map_err(|error| format!("could not run `pactl list sink-inputs`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "`pactl list sink-inputs` exited with {}",
+            output.status
+        ));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut raised = 0;
+    for block in listing.split("Sink Input #").skip(1) {
+        if !block.contains("application.process.binary = \"qemu-system-x86_64\"") {
+            continue;
+        }
+        let Some(index) = block.lines().next().map(str::trim) else {
+            continue;
+        };
+        if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        for args in [
+            vec!["set-sink-input-volume", index, "150%"],
+            vec!["set-sink-input-mute", index, "0"],
+        ] {
+            let status = tokio::process::Command::new("pactl")
+                .args(&args)
+                .output()
+                .await
+                .map_err(|error| format!("could not run `pactl {}`: {error}", args[0]))?;
+            if !status.status.success() {
+                return Err(format!("`pactl {} {index}` failed", args[0]));
+            }
+        }
+        raised += 1;
+    }
+    Ok(raised)
+}
+
 /// Run the full play workflow: optionally match the AVD panel to the monitor,
-/// boot the emulator headless, then attach a scrcpy client with UHID mouse,
-/// keyboard, and (scrcpy 3+) gamepad input.
+/// boot the emulator, then hand the display either to the emulator window or to
+/// a scrcpy client with UHID mouse, keyboard, and (scrcpy 3+) gamepad input.
 #[allow(clippy::too_many_lines)]
 pub async fn play<F>(
     home: &Home,
@@ -237,20 +350,46 @@ where
         summary.width.zip(summary.height)
     };
 
-    let scrcpy = find_scrcpy_in(home)?;
+    let scrcpy = if options.mode == PlayMode::Scrcpy {
+        Some(find_scrcpy_in(home)?)
+    } else {
+        None
+    };
     let adb = isolated_adb(home)?;
 
-    emit(PlayEvent::Stage(
-        "Starting the Android Emulator without a window".to_owned(),
-    ));
-    let (running, info) = boot_with_fallback(home, options, &adb, &mut emit).await?;
+    emit(PlayEvent::Stage(if options.mode == PlayMode::Scrcpy {
+        "Starting the Android Emulator without a window".to_owned()
+    } else {
+        "Starting the Android Emulator window".to_owned()
+    }));
+    let (mut running, info) = boot_with_fallback(home, options, &adb, &mut emit).await?;
 
     emit(PlayEvent::Booted(info.clone()));
+    if options.mode == PlayMode::Windowed
+        && options.fullscreen
+        && let Err(error) = running.enter_fullscreen()
+    {
+        emit(PlayEvent::Warning(format!(
+            "could not make the emulator window fullscreen: {error}"
+        )));
+    }
     let serial = running.serial().to_owned();
     if let Err(error) = adb.tune_interactive(&serial).await {
         emit(PlayEvent::Warning(format!(
             "could not apply the emulator performance profile: {error}"
         )));
+    }
+    match boost_host_audio().await {
+        Ok(0) => emit(PlayEvent::Note(
+            "Guest audio is at full volume; no emulator sink input was found on the host."
+                .to_owned(),
+        )),
+        Ok(count) => emit(PlayEvent::Note(format!(
+            "Raised host audio for {count} emulator sink input(s) to 150%."
+        ))),
+        Err(error) => emit(PlayEvent::Warning(format!(
+            "could not raise host audio volume: {error}"
+        ))),
     }
     if let Err(error) = adb
         .apply_orientation(&serial, options.orientation == "landscape")
@@ -259,6 +398,34 @@ where
         emit(PlayEvent::Warning(format!(
             "could not lock the {} orientation: {error}",
             options.orientation
+        )));
+    }
+    if options.freeze_apps {
+        let (changed, errors) = adb.disable_packages(&serial, PLAY_FREEZE_PACKAGES).await;
+        emit(PlayEvent::Note(format!(
+            "Freed guest memory by disabling {} unused packages.",
+            changed.len()
+        )));
+        for error in errors {
+            emit(PlayEvent::Warning(format!(
+                "could not freeze an app: {error}"
+            )));
+        }
+    }
+    // Evict the Android home launcher from memory before the game comes forward.
+    // This is temporary (no package state change), so it also applies when app
+    // freezing is turned off.
+    let (stopped_launchers, launcher_errors) =
+        adb.force_stop_packages(&serial, PLAY_STOP_LAUNCHERS).await;
+    if !stopped_launchers.is_empty() {
+        emit(PlayEvent::Note(format!(
+            "Stopped the Android home launcher ({} package(s)); it will not return while Play is pinned.",
+            stopped_launchers.len()
+        )));
+    }
+    for error in launcher_errors {
+        emit(PlayEvent::Warning(format!(
+            "could not stop the Android home launcher: {error}"
         )));
     }
     if let Some(package) = options.auto_run_package.as_deref() {
@@ -321,6 +488,28 @@ where
         }
     }
 
+    if options.mode == PlayMode::Windowed {
+        emit(PlayEvent::Note(
+            "Using the emulator window; guest audio reaches the host through the emulator."
+                .to_owned(),
+        ));
+        emit(PlayEvent::Stage(if options.fullscreen {
+            "Playing in the fullscreen emulator window".to_owned()
+        } else {
+            "Playing in the emulator window".to_owned()
+        }));
+        // The emulator window is the display, so no frontend detaches and the
+        // kiosk task stays pinned for the whole session. Closing the window (or
+        // Ctrl-C) shuts the emulator down, which ends the guest with it.
+        let emulator = if options.handle_ctrl_c {
+            running.wait_for_close(&adb).await
+        } else {
+            running.wait_for_exit().await
+        };
+        return finish(None, emulator, options, &serial, None);
+    }
+
+    let scrcpy = scrcpy.expect("scrcpy installation is required in scrcpy mode");
     let args = build_scrcpy_args(
         &serial,
         scrcpy.major,
@@ -373,7 +562,7 @@ where
                 let status = child.wait().await;
                 let _ = adb.unlock_task(&serial).await;
                 let emulator = running.shutdown(&adb).await;
-                return finish(scrcpy_path_code(&status), emulator, options, &serial, scrcpy.major);
+                return finish(scrcpy_path_code(&status), emulator, options, &serial, Some(scrcpy.major));
             }
         }
     } else {
@@ -390,7 +579,7 @@ where
         emulator,
         options,
         &serial,
-        scrcpy.major,
+        Some(scrcpy.major),
     )
 }
 
@@ -399,12 +588,13 @@ fn finish(
     emulator: Result<EmulatorExit, EmulatorError>,
     options: &PlayOptions,
     serial: &str,
-    scrcpy_major: u32,
+    scrcpy_major: Option<u32>,
 ) -> Result<PlayReport, EmulatorError> {
     Ok(PlayReport {
         avd: options.avd.clone(),
         serial: serial.to_owned(),
-        scrcpy_version: scrcpy_version_string(scrcpy_major),
+        mode: options.mode,
+        scrcpy_version: scrcpy_major.map_or_else(|| "none".to_owned(), scrcpy_version_string),
         scrcpy_exit_code,
         emulator: emulator?,
     })
@@ -456,7 +646,7 @@ where
 {
     let launch = LaunchOptions {
         avd: options.avd.clone(),
-        headless: true,
+        headless: options.mode == PlayMode::Scrcpy,
         gpu,
         memory_mib: None,
         cpus: None,
@@ -611,6 +801,12 @@ pub fn build_scrcpy_args(
         // 2.0 renamed the codec and buffer options; older clients reject the
         // new spelling outright.
         args.push("--video-codec=h264".to_owned());
+        // Use the full 0-255 luma range and BT.709 colors. The default limited
+        // range wastes 16 levels at each end, which crushes dark scenes and
+        // makes gradual transitions band on this 8-bit encoder.
+        args.push(
+            "--video-codec-options=color-range:string=full,color-space:string=bt709".to_owned(),
+        );
         // Keep the decoder queue empty. Any positive buffer adds latency
         // without improving throughput on a local ADB connection.
         args.push("--video-buffer=0".to_owned());
@@ -708,6 +904,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn play_defaults_to_scrcpy_uhid_input() {
+        assert_eq!(PlayMode::default(), PlayMode::Scrcpy);
+    }
+
+    #[test]
     fn parses_scrcpy_3_version() {
         let (major, version) =
             parse_scrcpy_version("scrcpy 3.3.1 <https://github.com/Genymobile/scrcpy>\n");
@@ -742,6 +943,7 @@ mod tests {
                 "--no-clipboard-autosync",
                 "--stay-awake",
                 "--video-codec=h264",
+                "--video-codec-options=color-range:string=full,color-space:string=bt709",
                 "--video-buffer=0",
                 "--fullscreen",
                 "--keyboard=uhid",
@@ -779,6 +981,16 @@ mod tests {
         assert!(ultra.iter().any(|arg| arg == "--max-size=2560"));
         assert!(ultra.iter().any(|arg| arg == "--max-fps=60"));
         assert!(ultra.iter().any(|arg| arg == "--video-bit-rate=48000000"));
+    }
+
+    #[test]
+    fn modern_scrcpy_requests_full_range_color() {
+        let args = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Balanced);
+        assert!(args.iter().any(|arg| {
+            arg == "--video-codec-options=color-range:string=full,color-space:string=bt709"
+        }));
+        let legacy = build_scrcpy_args("emulator-5554", 1, false, ScrcpyQuality::Balanced);
+        assert!(!legacy.iter().any(|arg| arg.contains("color-range")));
     }
 
     #[test]
