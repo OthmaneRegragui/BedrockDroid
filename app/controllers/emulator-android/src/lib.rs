@@ -34,8 +34,8 @@ pub use gaming::{
     release_pointer_capture, set_fullscreen, set_gaming_mode,
 };
 pub use launch::{
-    EmulatorExit, EmulatorRunPaths, LaunchOptions, RunningEmulator, isolated_adb, start,
-    terminate_process,
+    EmulatorExit, EmulatorRunPaths, LaunchOptions, RunningEmulator, guest_vsync_hz, host_vsync_hz,
+    isolated_adb, start, terminate_process,
 };
 pub use play::{
     PLAY_FREEZE_PACKAGES, PLAY_STOP_LAUNCHERS, PlayEvent, PlayMode, PlayOptions, PlayReport,

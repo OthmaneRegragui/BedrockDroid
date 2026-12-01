@@ -215,6 +215,7 @@ fn launch_options(headless: bool) -> LaunchOptions {
         port: 5554,
         boot_timeout: Duration::from_secs(30),
         fullscreen: false,
+        vsync_hz: None,
     }
 }
 
@@ -238,6 +239,46 @@ fn windowed_launches_do_not_forward_display_args() {
     assert!(!args.iter().any(|arg| arg == "-display"));
     assert!(!args.iter().any(|arg| arg == "-no-window"));
     assert!(!args.iter().any(|arg| arg == "-no-audio"));
+}
+
+#[test]
+fn guest_vsync_follows_fast_host_monitors() {
+    // 60 Hz and unknown readings keep the emulator default.
+    assert_eq!(guest_vsync_hz(59.94), None);
+    assert_eq!(guest_vsync_hz(60.0), None);
+    assert_eq!(guest_vsync_hz(89.9), None);
+    assert_eq!(guest_vsync_hz(0.0), None);
+    assert_eq!(guest_vsync_hz(f32::NAN), None);
+    assert_eq!(guest_vsync_hz(f32::INFINITY), None);
+    // Higher-refresh monitors raise the guest rate, capped at 120 Hz.
+    assert_eq!(guest_vsync_hz(90.0), Some(90));
+    assert_eq!(guest_vsync_hz(119.88), Some(119));
+    assert_eq!(guest_vsync_hz(120.0), Some(120));
+    assert_eq!(guest_vsync_hz(143.97), Some(120));
+    assert_eq!(guest_vsync_hz(240.0), Some(120));
+}
+
+#[test]
+fn play_vsync_override_reaches_the_emulator_argv() {
+    let mut options = launch_options(true);
+    options.vsync_hz = Some(120);
+    let args = build_launch_args(&options, 5554, GpuMode::Host);
+    let index = args
+        .iter()
+        .position(|arg| arg == "-vsync-rate")
+        .expect("-vsync-rate flag");
+    assert_eq!(args.get(index + 1).map(String::as_str), Some("120"));
+    // -qemu must stay last: everything after it is forwarded to QEMU.
+    assert_eq!(
+        args.iter().rposition(|arg| arg == "-qemu"),
+        Some(args.len() - 3)
+    );
+}
+
+#[test]
+fn launches_without_a_vsync_override_keep_the_default() {
+    let args = build_launch_args(&launch_options(true), 5554, GpuMode::Host);
+    assert!(!args.iter().any(|arg| arg == "-vsync-rate"));
 }
 
 #[test]

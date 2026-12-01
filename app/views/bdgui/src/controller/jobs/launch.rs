@@ -160,6 +160,7 @@ fn launch_windowed(
         port: 0,
         boot_timeout: BOOT_TIMEOUT,
         fullscreen,
+        vsync_hz: None,
     };
     let runtime = tokio_runtime()?;
     runtime.block_on(async {

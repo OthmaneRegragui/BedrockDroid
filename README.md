@@ -46,7 +46,7 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
 | Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
 | Play-time app freezing to reclaim guest RAM | Working; `--no-freeze` opts out, `emulator restore-apps` re-enables |
-| Play-time color and volume tuning | Working; full-brightness guest, typed full-range BT.709 stream, software decode on scrcpy 5+, max guest streams, 150% host sink |
+| Play-time color and volume tuning | Working; full-brightness guest, typed full-range BT.709 stream, software decode on scrcpy 5+, max guest streams, monitor-matched guest vsync, 150% host sink |
 | Tauri UI, display embedding, custom input remapping | Not implemented |
 | Play sign-in, Play certification, Play Integrity | Not implemented or verified |
 | Minecraft delivery or execution | Not verified |
@@ -156,8 +156,9 @@ $B emulator play --avd bd-api29 --windowed --gpu auto --quality balanced
 # Play also disables unused guest apps (Search, IME, launcher, mail, maps,
 # YouTube, ...) before starting the game, freeing several hundred MB of RAM,
 # force-stops the Android home launcher, pins the guest panel to full brightness,
-# requests a full-range BT.709 stream, maxes guest audio streams, and raises the
-# emulator's host sink to 150%. Google Play services, Play Store, and the game
+# requests a full-range BT.709 stream, matches the guest vsync to a monitor faster
+# than 60 Hz, maxes guest audio streams, and raises the emulator's host sink to
+# 150%. Google Play services, Play Store, and the game
 # are left enabled. Opt out of app freezing with --no-freeze, and re-enable the
 # frozen apps later with:
 $B emulator restore-apps --avd bd-api29

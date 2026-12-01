@@ -6,7 +6,8 @@
 //! ADB server.
 
 use crate::{
-    EmulatorError, EmulatorExit, GpuMode, LaunchOptions, RunningEmulator, isolated_adb, start,
+    EmulatorError, EmulatorExit, GpuMode, LaunchOptions, RunningEmulator, host_vsync_hz,
+    isolated_adb, start,
 };
 use android_adb::{Adb, AndroidDeviceInfo};
 use bd_home::Home;
@@ -653,8 +654,18 @@ where
         port: 0,
         boot_timeout: options.boot_timeout,
         fullscreen: false,
+        // Composition at the monitor rate keeps a 60 fps game's newest frame
+        // moving to the encoder on the next vsync instead of the next 60 Hz
+        // tick. This removes the 60 Hz frame-phase beat that locked the stream
+        // at either 66 ms or 83 ms at 1280 px; 120 Hz measured a steady 46-48 ms.
+        vsync_hz: host_vsync_hz(),
     };
     let mut running = start(home, &launch)?;
+    if let Some(vsync_hz) = launch.vsync_hz {
+        emit(PlayEvent::Note(format!(
+            "Guest display vsync raised to {vsync_hz} Hz to match the monitor."
+        )));
+    }
     emit(PlayEvent::Started {
         serial: running.serial().to_owned(),
         pid: running.pid(),

@@ -506,6 +506,22 @@ Ultra 2560x1600), so the display fills the monitor instead of letterboxing.
 `emulator play` resolves `--gpu auto` to the host GPU; only `emulator run
 --headless` keeps the conservative swangle default.
 
+Play also matches the guest display refresh rate to the host monitor when the
+monitor runs faster than 60 Hz, by passing the emulator `-vsync-rate` capped at
+120 Hz. SurfaceFlinger then composes on the monitor cadence, so a 60 fps game's
+newest frame reaches the encoder on the next vsync instead of waiting up to a
+full 60 Hz interval. The flag is omitted on 60 Hz and unreadable monitors, and
+never exceeds the monitor rate because the emulator documents higher guest
+rates as undefined. Measured against a 1728x1080 guest on a 120 Hz host, reading
+the age of the newest frame in the scrcpy window (a guest `Date.now()` timecode
+band decoded from the X11 window, 60 fps, H.264, software decode), the 60 Hz
+guest was bimodal at 66-83 ms for a 1280 px stream while the 120 Hz guest held
+46-48 ms; at native 1728 px the two ranges overlapped at roughly 62-82 ms
+(medians 79 ms and 74 ms), because the encoder is the bottleneck there. Running
+the real `bdctl emulator play` path with the new argv measured 49 ms at balanced
+(1280 px) and 68 ms at high (native) on this host, so the smaller stream remains
+the larger lever.
+
 `bdctl emulator play --windowed` and the GUI's "scrcpy UHID mouse, keyboard, and
 gamepad" checkbox off use the emulator window instead. Keyboard input works,
 but the emulator window maps mouse clicks to touches and no UHID devices reach

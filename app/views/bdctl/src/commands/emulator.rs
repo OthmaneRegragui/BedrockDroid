@@ -189,6 +189,7 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 port,
                 boot_timeout: Duration::from_secs(boot_timeout_secs),
                 fullscreen: !headless && !no_fullscreen,
+                vsync_hz: None,
             };
             let mut running = emulator_android::start(home, &options)?;
             let pid = running.pid();
@@ -425,6 +426,7 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 port: 0,
                 boot_timeout: Duration::from_secs(boot_timeout_secs),
                 fullscreen: false,
+                vsync_hz: None,
             };
             let mut running = emulator_android::start(home, &launch)?;
             let serial = running.serial().to_owned();
