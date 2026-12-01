@@ -496,13 +496,31 @@ flag, and headless launches keep the regular QEMU binary with `-qemu -display
 none`, so guest audio reaches the host PulseAudio sink through the emulator
 even though scrcpy itself carries video and input only (its own capture path
 needs Android 11+ and this AVD is Android 10). The video preset is selectable
-in Settings and through `bdctl emulator play --quality`: performance (960 px /
-30 fps / 6 Mbps), balanced (1280 px / 60 fps / 12 Mbps, default), high (1920 px /
-60 fps / 32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The guest encodes the
-stream in software, so a larger stream steals vCPU time from the game and adds
-latency. Fullscreen launches also rewrite the AVD panel to the monitor aspect
-ratio, capped by the preset (Performance 1280x800, Balanced/High 1920x1080,
-Ultra 2560x1600), so the display fills the monitor instead of letterboxing.
+in Settings and through `bdctl emulator play --quality`: auto (default),
+performance (960 px / 30 fps / 6 Mbps), balanced (1280 px / 60 fps / 12 Mbps),
+high (1920 px / 60 fps / 32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The
+guest encodes the stream in software, so a larger stream steals vCPU time from
+the game and adds latency.
+
+`auto` reads the host's logical CPU count and total RAM (from
+`std::thread::available_parallelism` and `/proc/meminfo`) plus the AVD's
+configured vCPUs and memory, then resolves to balanced when the host has at
+least six logical CPUs and 7 GiB of RAM, the AVD has at least two vCPUs, two
+host cores and 4 GiB of RAM remain outside the guest, and the AVD's memory fits
+alongside that reserve. On the 16-CPU / 13.4 GiB development host with its
+8 GiB / 6 vCPU AVD, that resolves to balanced. Otherwise it resolves to
+performance, which is the safer choice for a four-core laptop, a one-vCPU AVD,
+or a guest that would claim most of host memory. Unknown host memory (platforms
+this build cannot read) never forces a downgrade. Auto never selects high or
+ultra: those measured slower on a fast host because the guest spends more vCPU
+time on software encoding (about 68 ms at 1920 px versus 49 ms at 1280 px), so
+they stay explicit choices for sharpness. The selected preset is logged at
+launch with the detected CPU, RAM, and AVD vCPU counts.
+
+Fullscreen launches also rewrite the AVD panel to the monitor aspect
+ratio, capped by the resolved preset (Auto and Balanced/High 1920x1080,
+Performance 1280x800, Ultra 2560x1600), so the display fills the monitor
+instead of letterboxing. The Auto cap follows whichever preset it resolved to.
 `emulator play` resolves `--gpu auto` to the host GPU; only `emulator run
 --headless` keeps the conservative swangle default.
 

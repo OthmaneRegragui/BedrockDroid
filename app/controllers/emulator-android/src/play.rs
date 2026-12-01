@@ -31,10 +31,15 @@ pub struct ScrcpyInstallation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScrcpyQuality {
+    /// Detect the machine and pick the lowest-latency preset that can hold
+    /// 60 fps. Resolves to `Balanced` when the host and guest have headroom,
+    /// and to `Performance` on constrained machines. High and Ultra are manual
+    /// choices for sharpness because the guest encodes in software.
+    #[default]
+    Auto,
     /// Small and light: 960 px, 30 fps.
     Performance,
     /// Default balance: 1280 px, 60 fps.
-    #[default]
     Balanced,
     /// Sharper text and 3D: 1920 px, 60 fps.
     High,
@@ -43,11 +48,18 @@ pub enum ScrcpyQuality {
 }
 
 impl ScrcpyQuality {
-    pub const ALL: [Self; 4] = [Self::Performance, Self::Balanced, Self::High, Self::Ultra];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Performance,
+        Self::Balanced,
+        Self::High,
+        Self::Ultra,
+    ];
 
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto (best for this machine)",
             Self::Performance => "Performance (960 px, 30 fps)",
             Self::Balanced => "Balanced (1280 px, 60 fps)",
             Self::High => "High (1920 px, 60 fps)",
@@ -58,6 +70,9 @@ impl ScrcpyQuality {
     #[must_use]
     pub fn description(self) -> &'static str {
         match self {
+            Self::Auto => {
+                "Detects host CPUs, host RAM, and the AVD's vCPUs, then picks the lowest-latency preset that can hold 60 fps: Balanced when there is headroom, Performance when the guest would be starved. High and Ultra stay manual choices for sharper text."
+            }
             Self::Performance => {
                 "Smallest stream at 6 Mbps and a 1280 px guest panel; best for slow hosts."
             }
@@ -76,8 +91,10 @@ impl ScrcpyQuality {
     #[must_use]
     pub fn max_size(self) -> u32 {
         match self {
+            // Callers resolve Auto before building scrcpy arguments; these
+            // fallbacks keep the accessors total.
+            Self::Auto | Self::Balanced => 1280,
             Self::Performance => 960,
-            Self::Balanced => 1280,
             Self::High => 1920,
             Self::Ultra => 2560,
         }
@@ -87,7 +104,7 @@ impl ScrcpyQuality {
     pub fn max_fps(self) -> u32 {
         match self {
             Self::Performance => 30,
-            Self::Balanced | Self::High | Self::Ultra => 60,
+            Self::Auto | Self::Balanced | Self::High | Self::Ultra => 60,
         }
     }
 
@@ -97,7 +114,7 @@ impl ScrcpyQuality {
     pub fn bit_rate(self) -> u32 {
         match self {
             Self::Performance => 6_000_000,
-            Self::Balanced => 12_000_000,
+            Self::Auto | Self::Balanced => 12_000_000,
             Self::High => 32_000_000,
             Self::Ultra => 48_000_000,
         }
@@ -113,7 +130,7 @@ impl ScrcpyQuality {
     pub fn panel_cap(self) -> (u32, u32) {
         match self {
             Self::Performance => (1280, 800),
-            Self::Balanced | Self::High => (1920, 1080),
+            Self::Auto | Self::Balanced | Self::High => (1920, 1080),
             Self::Ultra => (2560, 1600),
         }
     }
@@ -126,6 +143,110 @@ impl ScrcpyQuality {
             max_width,
             max_height,
         }
+    }
+
+    /// Resolve `Auto` against the host and one AVD.
+    ///
+    /// The guest encodes the stream in software, so a bigger panel costs guest
+    /// vCPU time and measured *higher* latency on a fast host: 1920 px measured
+    /// about 68 ms versus about 49 ms at 1280 px. `Auto` therefore never picks
+    /// High or Ultra; they stay manual choices for sharpness. When the machine
+    /// has headroom, `Balanced` keeps text readable at 1280 px and 60 fps.
+    /// Otherwise `Performance` gives the guest a smaller, slower stream so the
+    /// game itself keeps running.
+    #[must_use]
+    pub fn resolve(self, profile: MachineProfile) -> Self {
+        match self {
+            Self::Auto => {
+                if profile.has_headroom() {
+                    Self::Balanced
+                } else {
+                    Self::Performance
+                }
+            }
+            fixed => fixed,
+        }
+    }
+}
+
+/// Minimum host logical CPUs for `Auto` to select Balanced. The guest, scrcpy's
+/// software decode, the compositor, and the desktop each need a core, and a
+/// partly idle core must remain for background work.
+const BALANCED_MIN_HOST_CPUS: u32 = 6;
+
+/// Host cores that must remain outside the guest. scrcpy's software H.264
+/// decode, the compositor, and the desktop all compete with guest vCPUs.
+const BALANCED_RESERVED_HOST_CPUS: u32 = 2;
+
+/// Minimum host RAM for `Auto` to select Balanced.
+const BALANCED_MIN_HOST_MEMORY_MIB: u32 = 7 * 1024;
+
+/// Host RAM that must remain outside the guest. The AVD's configured memory is
+/// an upper bound, but leaving room for page cache and the desktop keeps the
+/// emulator's disk images from thrashing.
+const BALANCED_RESERVED_HOST_MEMORY_MIB: u32 = 4 * 1024;
+
+/// An AVD with fewer vCPUs cannot encode a 1280 px stream and run a game at the
+/// same time.
+const BALANCED_MIN_AVD_CPUS: u32 = 2;
+
+/// Host and AVD facts used by [`ScrcpyQuality::Auto`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MachineProfile {
+    /// Logical host CPUs. Always at least 1.
+    pub host_cpus: u32,
+    /// Total host RAM in MiB, or `0` when the platform does not report it.
+    pub host_memory_mib: u32,
+    /// vCPUs configured for the AVD.
+    pub avd_cpus: u32,
+    /// Guest RAM configured for the AVD, in MiB.
+    pub avd_memory_mib: u32,
+}
+
+impl MachineProfile {
+    /// Detect host capacity and combine it with the AVD's configured resources.
+    #[must_use]
+    pub fn detect(avd: &crate::AvdSummary) -> Self {
+        let host = platform::detect_host_capacity();
+        Self {
+            host_cpus: host.logical_cpus,
+            host_memory_mib: host.memory_mib,
+            avd_cpus: avd.cpus.map_or(u32::from(crate::DEFAULT_CPUS), u32::from),
+            avd_memory_mib: avd.memory_mib.unwrap_or(crate::DEFAULT_MEMORY_MIB),
+        }
+    }
+
+    /// Whether this machine can afford the larger Balanced stream.
+    ///
+    /// Unknown memory (`0`) never disqualifies a machine: the host's CPU count
+    /// is always available, and guessing a memory limit would silently downgrade
+    /// platforms whose capacity this build cannot read.
+    #[must_use]
+    pub fn has_headroom(self) -> bool {
+        let enough_cpus = self.host_cpus >= BALANCED_MIN_HOST_CPUS;
+        let guest_has_cores = self.avd_cpus >= BALANCED_MIN_AVD_CPUS;
+        let guest_leaves_cores =
+            self.avd_cpus.saturating_add(BALANCED_RESERVED_HOST_CPUS) <= self.host_cpus;
+        let enough_memory = self.host_memory_mib == 0
+            || (self.host_memory_mib >= BALANCED_MIN_HOST_MEMORY_MIB
+                && self
+                    .avd_memory_mib
+                    .saturating_add(BALANCED_RESERVED_HOST_MEMORY_MIB)
+                    <= self.host_memory_mib);
+        enough_cpus && guest_has_cores && guest_leaves_cores && enough_memory
+    }
+
+    /// One-line description for the Play log.
+    #[must_use]
+    pub fn describe(self) -> String {
+        let memory = match self.host_memory_mib {
+            0 => "unknown host RAM".to_owned(),
+            mib => format!("{:.1} GiB host RAM", f64::from(mib) / 1024.0),
+        };
+        format!(
+            "{} host CPUs, {memory}, {} AVD vCPUs",
+            self.host_cpus, self.avd_cpus
+        )
     }
 }
 
@@ -193,6 +314,9 @@ pub struct PlayOptions {
     pub avd: String,
     pub orientation: String,
     pub auto_run_package: Option<String>,
+    /// Panel request when `update_resolution` is set. Ignored when
+    /// `scrcpy_quality` is `Auto`, which derives the cap from the resolved
+    /// preset after detecting the machine.
     pub resolution: crate::ResolutionChoice,
     /// Rewrite the AVD panel before launching when it differs from the plan.
     pub update_resolution: bool,
@@ -202,7 +326,8 @@ pub struct PlayOptions {
     /// Open the display fullscreen: the scrcpy window in scrcpy mode, or the
     /// emulator window in direct mode.
     pub fullscreen: bool,
-    /// scrcpy stream resolution and frame-rate preset.
+    /// scrcpy stream resolution and frame-rate preset. `Auto` resolves
+    /// against the host and this AVD when the session starts.
     pub scrcpy_quality: ScrcpyQuality,
     /// Which frontend owns the display and host input.
     pub mode: PlayMode,
@@ -317,8 +442,26 @@ where
             root: home.avd_dir(),
         })?;
 
+    // Auto resolves against this machine before anything uses the preset: the
+    // panel cap for a fullscreen launch and the scrcpy argv must agree on the
+    // same preset, or the stream would mirror a panel larger than it can encode.
+    let profile = MachineProfile::detect(&summary);
+    let quality = options.scrcpy_quality.resolve(profile);
+    let resolution = if options.scrcpy_quality == ScrcpyQuality::Auto {
+        quality.auto_resolution()
+    } else {
+        options.resolution
+    };
+    if options.scrcpy_quality == ScrcpyQuality::Auto {
+        emit(PlayEvent::Note(format!(
+            "Auto quality: {} for {}.",
+            quality.label(),
+            profile.describe()
+        )));
+    }
+
     let expected_size = if options.update_resolution {
-        match crate::resolve_resolution(options.resolution, &options.orientation) {
+        match crate::resolve_resolution(resolution, &options.orientation) {
             Ok(plan) => {
                 let updated =
                     summary.width != Some(plan.width) || summary.height != Some(plan.height);
@@ -511,17 +654,12 @@ where
     }
 
     let scrcpy = scrcpy.expect("scrcpy installation is required in scrcpy mode");
-    let args = build_scrcpy_args(
-        &serial,
-        scrcpy.major,
-        options.fullscreen,
-        options.scrcpy_quality,
-    );
+    let args = build_scrcpy_args(&serial, scrcpy.major, options.fullscreen, quality);
     emit(PlayEvent::Note(format!(
         "scrcpy stream: up to {} px, {} fps, {} Mbps.",
-        options.scrcpy_quality.max_size(),
-        options.scrcpy_quality.max_fps(),
-        options.scrcpy_quality.bit_rate() / 1_000_000
+        quality.max_size(),
+        quality.max_fps(),
+        quality.bit_rate() / 1_000_000
     )));
     emit(PlayEvent::Stage(if options.fullscreen {
         "Opening the fullscreen scrcpy window".to_owned()
@@ -1042,6 +1180,108 @@ mod tests {
         assert_eq!(ScrcpyQuality::Balanced.panel_cap(), (1920, 1080));
         assert_eq!(ScrcpyQuality::High.panel_cap(), (1920, 1080));
         assert_eq!(ScrcpyQuality::Ultra.panel_cap(), (2560, 1600));
+    }
+
+    fn profile(
+        host_cpus: u32,
+        host_memory_mib: u32,
+        avd_cpus: u32,
+        avd_memory_mib: u32,
+    ) -> MachineProfile {
+        MachineProfile {
+            host_cpus,
+            host_memory_mib,
+            avd_cpus,
+            avd_memory_mib,
+        }
+    }
+
+    #[test]
+    fn auto_defaults_and_picks_balanced_with_headroom() {
+        assert_eq!(ScrcpyQuality::default(), ScrcpyQuality::Auto);
+        // The development host: 16 CPUs, 13.4 GiB, and an 8 GiB / 6 vCPU AVD.
+        let capable = profile(16, 13_709, 6, 8192);
+        assert!(capable.has_headroom());
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(capable),
+            ScrcpyQuality::Balanced
+        );
+    }
+
+    #[test]
+    fn auto_picks_performance_when_the_host_is_small() {
+        let few_cpus = profile(4, 16_384, 2, 2048);
+        assert!(!few_cpus.has_headroom());
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(few_cpus),
+            ScrcpyQuality::Performance
+        );
+
+        let little_ram = profile(16, 4 * 1024, 2, 2048);
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(little_ram),
+            ScrcpyQuality::Performance
+        );
+    }
+
+    #[test]
+    fn auto_picks_performance_when_the_guest_is_starved() {
+        let one_vcpu = profile(16, 16_384, 1, 2048);
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(one_vcpu),
+            ScrcpyQuality::Performance
+        );
+
+        // Six guest vCPUs on a six-core host leave nothing for the encoder.
+        let all_cores = profile(6, 16_384, 6, 2048);
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(all_cores),
+            ScrcpyQuality::Performance
+        );
+
+        // A 4 GiB AVD on a 7 GiB host cannot reserve enough host RAM.
+        let tight_ram = profile(16, 7 * 1024, 2, 4 * 1024);
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(tight_ram),
+            ScrcpyQuality::Performance
+        );
+    }
+
+    #[test]
+    fn auto_does_not_downgrade_on_unknown_host_memory() {
+        let unknown = profile(16, 0, 4, 8192);
+        assert!(unknown.has_headroom());
+        assert_eq!(
+            ScrcpyQuality::Auto.resolve(unknown),
+            ScrcpyQuality::Balanced
+        );
+    }
+
+    #[test]
+    fn explicit_presets_ignore_the_machine_profile() {
+        let small = profile(2, 2 * 1024, 1, 1024);
+        for preset in [
+            ScrcpyQuality::Performance,
+            ScrcpyQuality::Balanced,
+            ScrcpyQuality::High,
+            ScrcpyQuality::Ultra,
+        ] {
+            assert_eq!(preset.resolve(small), preset);
+        }
+    }
+
+    #[test]
+    fn machine_profile_describes_itself() {
+        let capable = profile(16, 13_709, 6, 2048);
+        let text = capable.describe();
+        assert!(text.contains("16 host CPUs"));
+        assert!(text.contains("13.4 GiB host RAM"));
+        assert!(text.contains("6 AVD vCPUs"));
+        assert!(
+            profile(16, 0, 6, 2048)
+                .describe()
+                .contains("unknown host RAM")
+        );
     }
 
     #[test]

@@ -249,7 +249,7 @@ impl Default for LauncherSettings {
             fullscreen: true,
             use_scrcpy: true,
             freeze_apps: true,
-            scrcpy_quality: ScrcpyQuality::Balanced,
+            scrcpy_quality: ScrcpyQuality::Auto,
         }
     }
 }
@@ -458,7 +458,7 @@ mod tests {
     fn settings_default_to_scrcpy_uhid_input() {
         let settings: LauncherSettings = serde_json::from_str("{}").expect("empty settings object");
         assert!(settings.use_scrcpy);
-        assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Balanced);
+        assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Auto);
     }
 
     #[test]
@@ -468,7 +468,7 @@ mod tests {
                 .expect("legacy settings object");
         assert!(settings.use_scrcpy);
         assert!(!settings.fullscreen);
-        assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Balanced);
+        assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Auto);
     }
 
     #[test]

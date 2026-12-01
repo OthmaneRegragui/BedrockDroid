@@ -17,6 +17,54 @@ pub use process::{
 use serde::Serialize;
 use std::path::Path;
 
+/// Host resources that decide how much work the desktop can hand to an
+/// emulator without starving itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct HostCapacity {
+    /// Logical host CPUs, always at least 1.
+    pub logical_cpus: u32,
+    /// Total host RAM in MiB, or `0` when this platform cannot report it.
+    pub memory_mib: u32,
+}
+
+/// Read host CPU and memory capacity without changing host state.
+///
+/// CPU detection is portable through [`std::thread::available_parallelism`].
+/// Memory comes from `/proc/meminfo` on Linux; other platforms report `0` so
+/// callers can treat the value as unknown instead of guessing.
+#[must_use]
+pub fn detect_host_capacity() -> HostCapacity {
+    HostCapacity {
+        logical_cpus: std::thread::available_parallelism()
+            .map_or(1, |value| u32::try_from(value.get()).unwrap_or(u32::MAX)),
+        memory_mib: detected_memory_mib(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detected_memory_mib() -> u32 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .as_deref()
+        .and_then(parse_meminfo_total_mib)
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detected_memory_mib() -> u32 {
+    0
+}
+
+/// Parse the `MemTotal` line of `/proc/meminfo` into MiB.
+#[must_use]
+pub fn parse_meminfo_total_mib(text: &str) -> Option<u32> {
+    let line = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("MemTotal:"))?;
+    let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OsFamily {
@@ -305,5 +353,21 @@ mod tests {
     fn ignores_non_flag_lines() {
         let cpuinfo = "model name: svm\nflags\t\t: fpu sse2\n";
         assert_eq!(linux_cpu_vendor_extension(cpuinfo), None);
+    }
+
+    #[test]
+    fn parses_memtotal_from_proc_meminfo() {
+        let sample = "MemTotal:       14038584 kB\nMemFree:         1234567 kB\n";
+        assert_eq!(parse_meminfo_total_mib(sample), Some(13_709));
+        assert_eq!(parse_meminfo_total_mib("MemFree: 1 kB\n"), None);
+        assert_eq!(parse_meminfo_total_mib("MemTotal: not-a-number kB\n"), None);
+    }
+
+    #[test]
+    fn host_capacity_reports_a_usable_cpu_count() {
+        let capacity = detect_host_capacity();
+        assert!(capacity.logical_cpus >= 1);
+        // Memory is either read from the platform or explicitly unknown.
+        assert!(capacity.memory_mib == 0 || capacity.memory_mib >= 512);
     }
 }

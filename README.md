@@ -146,12 +146,14 @@ $B emulator run --avd bd-api29 --gpu auto
 # Play boots headless, attaches scrcpy for real UHID mouse, keyboard, and
 # gamepad input, and starts the configured app. Guest audio reaches the host
 # through the emulator. `--quality` caps the guest panel used by fullscreen
-# launches: performance 1280x800, balanced/high 1920x1080, ultra 2560x1600.
-$B emulator play --avd bd-api29 --gpu auto --quality balanced
+# launches: auto (default; detects host CPUs and RAM plus the AVD's vCPUs and
+# picks balanced when there is headroom, otherwise performance), performance
+# 1280x800, balanced/high 1920x1080, ultra 2560x1600.
+$B emulator play --avd bd-api29 --gpu auto --quality auto
 
 # Optional: use the emulator window instead. Keyboard works, but mouse clicks
 # map to touches and no UHID devices reach the guest.
-$B emulator play --avd bd-api29 --windowed --gpu auto --quality balanced
+$B emulator play --avd bd-api29 --windowed --gpu auto --quality auto
 
 # Play also disables unused guest apps (Search, IME, launcher, mail, maps,
 # YouTube, ...) before starting the game, freeing several hundred MB of RAM,

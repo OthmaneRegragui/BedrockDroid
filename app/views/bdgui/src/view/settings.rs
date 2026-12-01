@@ -227,7 +227,7 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Play uses scrcpy by default so Android sees real UHID mouse, keyboard, and gamepad devices. Guest audio reaches the host through the emulator's audio backend in both modes; scrcpy carries video and input only. Uncheck to use the emulator window instead: keyboard works, but mouse clicks map to touches and no UHID devices reach the guest. Fullscreen applies to the selected window. When the panel is matched to the monitor it is capped by the quality preset (Performance 1280x800, Balanced/High 1920x1080, Ultra 2560x1600). Play also raises the guest refresh rate to match a monitor faster than 60 Hz, capped at 120 Hz, which measured 46-48 ms of stream latency at 1280 px versus 66-83 ms at 60 Hz. Use the host window manager to leave fullscreen.",
+                    "Play uses scrcpy by default so Android sees real UHID mouse, keyboard, and gamepad devices. Guest audio reaches the host through the emulator's audio backend in both modes; scrcpy carries video and input only. Uncheck to use the emulator window instead: keyboard works, but mouse clicks map to touches and no UHID devices reach the guest. Fullscreen applies to the selected window. When the panel is matched to the monitor it is capped by the resolved preset (Auto follows the detected machine; Balanced/High 1920x1080, Performance 1280x800, Ultra 2560x1600). Play also raises the guest refresh rate to match a monitor faster than 60 Hz, capped at 120 Hz, which measured 46-48 ms of stream latency at 1280 px versus 66-83 ms at 60 Hz. Use the host window manager to leave fullscreen.",
                 )
                 .small()
                 .color(MUTED),

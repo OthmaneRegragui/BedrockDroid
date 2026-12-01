@@ -293,7 +293,7 @@ pub(crate) enum EmulatorCommand {
         #[arg(long, value_enum, default_value_t = GpuArg::Auto)]
         gpu: GpuArg,
         /// scrcpy stream preset: also sets the guest panel cap for a fullscreen launch.
-        #[arg(long, value_enum, default_value_t = ScrcpyQualityArg::Balanced)]
+        #[arg(long, value_enum, default_value_t = ScrcpyQualityArg::Auto)]
         quality: ScrcpyQualityArg,
         /// Rewrite the AVD panel to match the host monitor before booting.
         #[arg(long)]
@@ -411,6 +411,7 @@ impl From<GpuArg> for GpuMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ScrcpyQualityArg {
+    Auto,
     Performance,
     Balanced,
     High,
@@ -420,6 +421,7 @@ pub(crate) enum ScrcpyQualityArg {
 impl From<ScrcpyQualityArg> for ScrcpyQuality {
     fn from(value: ScrcpyQualityArg) -> Self {
         match value {
+            ScrcpyQualityArg::Auto => Self::Auto,
             ScrcpyQualityArg::Performance => Self::Performance,
             ScrcpyQualityArg::Balanced => Self::Balanced,
             ScrcpyQualityArg::High => Self::High,

@@ -38,8 +38,8 @@ pub use launch::{
     isolated_adb, start, terminate_process,
 };
 pub use play::{
-    PLAY_FREEZE_PACKAGES, PLAY_STOP_LAUNCHERS, PlayEvent, PlayMode, PlayOptions, PlayReport,
-    ScrcpyInstallation, ScrcpyQuality, build_scrcpy_args, find_scrcpy, find_scrcpy_in,
+    MachineProfile, PLAY_FREEZE_PACKAGES, PLAY_STOP_LAUNCHERS, PlayEvent, PlayMode, PlayOptions,
+    PlayReport, ScrcpyInstallation, ScrcpyQuality, build_scrcpy_args, find_scrcpy, find_scrcpy_in,
     parse_scrcpy_version, play, scrcpy_install_hint,
 };
 pub use resolution::{
