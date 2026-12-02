@@ -216,6 +216,18 @@ fn launch_windowed(
                 "Could not apply the emulator performance profile: {error}"
             )));
         }
+        let launch_packages = emulator_android::ensure_launch_packages(&adb, &serial).await;
+        if launch_packages.enabled > 0 {
+            let _ = tx.send(Event::Log(format!(
+                "Re-enabled {} package(s) needed for the emulator home screen.",
+                launch_packages.enabled
+            )));
+        }
+        for error in launch_packages.errors {
+            let _ = tx.send(Event::Log(format!(
+                "Could not re-enable a launch package: {error}"
+            )));
+        }
         if let Err(error) = adb
             .apply_orientation(&serial, orientation == "landscape")
             .await

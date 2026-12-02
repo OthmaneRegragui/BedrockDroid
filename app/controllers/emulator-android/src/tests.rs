@@ -520,3 +520,77 @@ fn gaming_mode_hotkeys_and_bars_e2e() {
         .expect("read policy_control");
     assert!(!policy.contains("immersive"), "policy: {policy}");
 }
+
+#[test]
+fn play_cleanup_lists_are_consistent() {
+    for package in PLAY_KEEP_PACKAGES
+        .iter()
+        .chain(PLAY_UNINSTALL_PACKAGES)
+        .chain(PLAY_FREEZE_PACKAGES)
+        .chain(PLAY_STOP_LAUNCHERS)
+    {
+        assert!(!package.is_empty(), "empty package name");
+        assert!(
+            !package.chars().any(char::is_whitespace),
+            "invalid package name: {package:?}"
+        );
+    }
+
+    // The game, Play services, the store, and the launcher are never removed or
+    // disabled: one list owns each package.
+    for package in PLAY_KEEP_PACKAGES.iter().chain(PLAY_STOP_LAUNCHERS) {
+        assert!(
+            !PLAY_UNINSTALL_PACKAGES.contains(package),
+            "{package} is both kept and uninstalled"
+        );
+        assert!(
+            !PLAY_FREEZE_PACKAGES.contains(package),
+            "{package} is both kept and frozen"
+        );
+    }
+
+    let mut all: Vec<&str> = PLAY_UNINSTALL_PACKAGES
+        .iter()
+        .chain(PLAY_FREEZE_PACKAGES)
+        .copied()
+        .collect();
+    all.extend_from_slice(PLAY_KEEP_PACKAGES);
+    all.extend_from_slice(PLAY_STOP_LAUNCHERS);
+    let mut unique = all.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        all.len(),
+        unique.len(),
+        "duplicate entry in the package lists"
+    );
+
+    // The user asked for these specific apps to be uninstalled, not disabled.
+    for package in [
+        "com.google.android.calendar",
+        "com.android.camera2",
+        "com.google.android.projection.gearhead",
+        "com.google.android.gm",
+        "com.google.android.apps.maps",
+        "com.google.android.tts",
+        "com.google.android.googlequicksearchbox",
+    ] {
+        assert!(
+            PLAY_UNINSTALL_PACKAGES.contains(&package),
+            "{package} should be uninstalled"
+        );
+    }
+
+    // The home screen must remain installed and enabled for windowed launches.
+    assert!(PLAY_KEEP_PACKAGES.contains(&"com.mojang.minecraftpe"));
+    for package in PLAY_STOP_LAUNCHERS {
+        assert!(
+            !PLAY_UNINSTALL_PACKAGES.contains(package),
+            "{package} must not be uninstalled"
+        );
+        assert!(
+            !PLAY_FREEZE_PACKAGES.contains(package),
+            "{package} must not be disabled"
+        );
+    }
+}

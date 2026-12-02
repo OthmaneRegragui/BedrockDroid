@@ -209,6 +209,16 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             if let Err(error) = adb.tune_interactive(&serial).await {
                 eprintln!("warning: could not apply the emulator performance profile: {error}");
             }
+            let launch_packages = emulator_android::ensure_launch_packages(&adb, &serial).await;
+            if launch_packages.enabled > 0 {
+                println!(
+                    "Re-enabled {} package(s) needed for the emulator home screen.",
+                    launch_packages.enabled
+                );
+            }
+            for error in launch_packages.errors {
+                eprintln!("warning: could not re-enable a launch package: {error}");
+            }
             if let Err(error) = adb
                 .apply_orientation(&serial, orientation == "landscape")
                 .await
@@ -434,12 +444,13 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             running
                 .wait_for_boot(&adb, Duration::from_secs(boot_timeout_secs))
                 .await?;
-            let (changed, errors) = adb
-                .enable_packages(&serial, emulator_android::PLAY_FREEZE_PACKAGES)
-                .await;
-            println!("Re-enabled {} guest apps.", changed.len());
-            for error in errors {
-                eprintln!("warning: could not re-enable an app: {error}");
+            let report = emulator_android::restore_play_apps(&adb, &serial).await;
+            println!(
+                "Restored {} guest apps and reinstalled {} removed apps.",
+                report.enabled, report.reinstalled
+            );
+            for error in report.errors {
+                eprintln!("warning: could not restore an app: {error}");
             }
             // PackageManagerService writes component state asynchronously. Give
             // it time to flush before `adb emu kill` stops the guest.

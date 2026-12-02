@@ -45,7 +45,7 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | Native launcher (`bdgui`) | Working |
 | `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
 | Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
-| Play-time app freezing to reclaim guest RAM | Working; `--no-freeze` opts out, `emulator restore-apps` re-enables |
+| Play-time guest cleanup (uninstall heavy apps, disable optional system apps) | Working; `--no-freeze` opts out, `emulator restore-apps` reinstalls and re-enables |
 | Play-time color and volume tuning | Working; full-brightness guest, typed full-range BT.709 stream, software decode on scrcpy 5+, max guest streams, monitor-matched guest vsync, 150% host sink |
 | Tauri UI, display embedding, custom input remapping | Not implemented |
 | Play sign-in, Play certification, Play Integrity | Not implemented or verified |
@@ -155,14 +155,19 @@ $B emulator play --avd bd-api29 --gpu auto --quality auto
 # map to touches and no UHID devices reach the guest.
 $B emulator play --avd bd-api29 --windowed --gpu auto --quality auto
 
-# Play also disables unused guest apps (Search, IME, launcher, mail, maps,
-# YouTube, ...) before starting the game, freeing several hundred MB of RAM,
-# force-stops the Android home launcher, pins the guest panel to full brightness,
+# Play also trims unused guest apps before starting the game. Calendar, Camera,
+# Android Auto, Gmail, Maps, the Google app, speech recognition, YouTube, and
+# other heavy user apps are uninstalled for the owner user (the system-image
+# copy stays, so restore is offline); optional system apps such as the bundled
+# IMEs, Chrome, and the print stack are disabled. This can free several hundred
+# MB of RAM. Play then force-stops the Android home launcher so it cannot stay
+# resident behind the pinned game, pins the guest panel to full brightness,
 # requests a full-range BT.709 stream, matches the guest vsync to a monitor faster
 # than 60 Hz, maxes guest audio streams, and raises the emulator's host sink to
 # 150%. Google Play services, Play Store, and the game
-# are left enabled. Opt out of app freezing with --no-freeze, and re-enable the
-# frozen apps later with:
+# are left enabled, and non-Play launches re-enable the launcher so the
+# emulator window still reaches a working home screen. Opt out of guest cleanup
+# with --no-freeze, and reinstall/re-enable everything later with:
 $B emulator restore-apps --avd bd-api29
 
 # Headless alternative (auto maps to swangle in headless mode)

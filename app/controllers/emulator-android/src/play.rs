@@ -250,49 +250,152 @@ impl MachineProfile {
     }
 }
 
-/// Apps that are not needed for a single-game kiosk session. Disabling these
-/// reclaims several hundred MB of guest RAM; Google Play services, the Play
-/// Store, Minecraft, and all core Android services are left untouched.
-pub const PLAY_FREEZE_PACKAGES: &[&str] = &[
-    "com.google.android.googlequicksearchbox",
-    "com.google.android.inputmethod.latin",
-    "com.android.dialer",
-    "com.google.android.apps.messaging",
+/// Packages that must stay enabled for Minecraft, Google sign-in, and the Play
+/// Store to work. Play enables these before freezing anything, so an AVD that
+/// an older build or the user disabled the store on still gets a usable
+/// session. [`PLAY_STOP_LAUNCHERS`] are enabled too and then force-stopped:
+/// their state stays clean for the next emulator-window session.
+pub const PLAY_KEEP_PACKAGES: &[&str] = &[
+    "com.mojang.minecraftpe",
+    "com.google.android.gms",
+    "com.google.android.gsf",
+    "com.android.vending",
+];
+
+/// Optional user apps removed from the owner user for a Play session.
+///
+/// `pm uninstall --user 0` drops the data and the per-user install while the
+/// system-image copy stays in read-only storage, so `restore_play_apps` can
+/// reinstall them later without a network download. These are the heavy,
+/// user-facing apps the game does not need; disabling them kept their data and
+/// package registration around, while uninstalling reclaims both. Calendar,
+/// the camera, Android Auto, Gmail, Maps, and speech recognition/search are
+/// deliberately in this list rather than the freeze list.
+pub const PLAY_UNINSTALL_PACKAGES: &[&str] = &[
+    "com.google.android.calendar",
+    "com.android.camera2",
+    "com.google.android.projection.gearhead",
     "com.google.android.gm",
     "com.google.android.apps.maps",
+    // The Google app carries voice search and the assistant entry points.
+    "com.google.android.googlequicksearchbox",
+    // Speech Recognition & Synthesis.
+    "com.google.android.tts",
     "com.google.android.youtube",
     "com.google.android.videos",
     "com.google.android.music",
-    "com.google.android.deskclock",
-    "com.google.android.calendar",
     "com.google.android.apps.docs",
+    "com.google.android.apps.messaging",
+    "com.google.android.apps.tachyon",
+    "com.google.android.deskclock",
+    "com.google.android.apps.photos",
+    "com.android.dialer",
+    "com.google.android.markup",
+    "com.google.android.soundpicker",
+    "com.google.ar.core",
+];
+
+/// Apps that are not needed for a single-game kiosk session but are cheap to
+/// disable and restore. Disabling these reclaims guest RAM; Google Play
+/// services, the Play Store, Minecraft, and all core Android services stay
+/// enabled. The home launcher is not here: it is force-stopped instead, so a
+/// later emulator-window launch still has a working home screen.
+pub const PLAY_FREEZE_PACKAGES: &[&str] = &[
+    "com.google.android.inputmethod.latin",
+    "com.android.chrome",
     "com.android.printspooler",
+    "com.google.android.printservice.recommendation",
+    "com.android.bips",
     "com.android.cellbroadcastreceiver",
     "com.android.smspush",
+    "com.android.carrierdefaultapp",
+    "com.android.simappdialog",
+    "com.android.stk",
     "com.android.traceur",
     "com.android.dynsystem",
     "com.android.managedprovisioning",
     "com.android.emulator.multidisplay",
-    "com.google.ar.core",
+    "com.android.musicfx",
+    "com.android.egg",
+    "com.android.contacts",
+    "com.android.dreams.basic",
+    "com.android.bookmarkprovider",
+    "com.android.providers.partnerbookmarks",
+    "com.android.providers.calendar",
+    "com.android.wallpaper.livepicker",
+    "com.android.wallpaperbackup",
+    "com.google.android.apps.wallpaper",
+    "com.google.android.apps.wallpaper.nexus",
+    "com.google.android.apps.pixelmigrate",
+    "com.google.android.apps.restore",
+    "com.breel.wallpapers18",
+    "com.ustwo.lwp",
     "com.google.android.contactkeys",
     "com.google.android.onetimeinitializer",
     "com.google.android.partnersetup",
     "com.google.android.syncadapters.contacts",
-    "com.google.android.soundpicker",
-    "com.google.android.markup",
-    "com.google.android.apps.tachyon",
-    "com.android.camera2",
-    "com.android.musicfx",
-    "com.google.android.apps.nexuslauncher",
+    "com.android.emergency",
+    "com.android.apps.tag",
+    "com.android.companiondevicemanager",
 ];
 
-/// Home-screen packages evicted from memory whenever Play takes over, even if
-/// app freezing is disabled. `pm disable-user` alone can leave a running
-/// launcher resident until the next process kill.
+/// Home-screen packages evicted from memory whenever Play takes over. They are
+/// enabled (never disabled) so the emulator-window launch still reaches a home
+/// screen, and only force-stopped for the pinned Play session.
 pub const PLAY_STOP_LAUNCHERS: &[&str] = &[
     "com.google.android.apps.nexuslauncher",
     "com.android.launcher3",
 ];
+
+/// Result of restoring the guest after a Play session froze or removed apps.
+#[derive(Debug, Default)]
+pub struct RestoreReport {
+    /// Frozen packages whose state actually changed back to enabled.
+    pub enabled: usize,
+    /// Uninstalled packages reinstalled for the owner user.
+    pub reinstalled: usize,
+    pub errors: Vec<String>,
+}
+
+/// Re-enable the packages a non-Play launch needs to reach the home screen.
+///
+/// Non-Play launches call this after boot. Play itself never disables the
+/// launcher, but an AVD touched by an older build may still have it disabled;
+/// enabling it here guarantees the emulator-window session comes up with a
+/// working home screen. The game, Play services, and the store are included so
+/// a guest that was left in a partial state recovers too. Frozen apps stay
+/// disabled: that is the requested kiosk state, not a fault to repair.
+pub async fn ensure_launch_packages(adb: &Adb, serial: &str) -> RestoreReport {
+    let mut packages = PLAY_KEEP_PACKAGES.to_vec();
+    packages.extend_from_slice(PLAY_STOP_LAUNCHERS);
+    let (enabled, errors) = adb.enable_packages(serial, &packages).await;
+    RestoreReport {
+        enabled: enabled.len(),
+        reinstalled: 0,
+        errors,
+    }
+}
+
+/// Re-enable frozen apps and reinstall the apps Play removed for the owner.
+///
+/// Used by `bdctl emulator restore-apps` when the user wants the stock guest
+/// back. Reinstalling uses the system-image copy, not the network.
+pub async fn restore_play_apps(adb: &Adb, serial: &str) -> RestoreReport {
+    let (reinstalled, mut errors) = adb
+        .install_existing_packages(serial, PLAY_UNINSTALL_PACKAGES)
+        .await;
+    let mut packages = PLAY_KEEP_PACKAGES.to_vec();
+    packages.extend_from_slice(PLAY_FREEZE_PACKAGES);
+    packages.extend_from_slice(PLAY_UNINSTALL_PACKAGES);
+    packages.extend_from_slice(PLAY_STOP_LAUNCHERS);
+    let (enabled, enable_errors) = adb.enable_packages(serial, &packages).await;
+    errors.extend(enable_errors);
+    RestoreReport {
+        enabled: enabled.len(),
+        reinstalled: reinstalled.len(),
+        errors,
+    }
+}
 
 /// Display and input backend used by a play session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,7 +647,37 @@ where
             options.orientation
         )));
     }
+    // Keep the game, Play services, and the store enabled. This repairs an AVD
+    // that an older session or the user left disabled before anything
+    // destructive runs.
+    let (kept, keep_errors) = adb.enable_packages(&serial, PLAY_KEEP_PACKAGES).await;
+    if !kept.is_empty() {
+        emit(PlayEvent::Note(format!(
+            "Re-enabled {} required package(s) for Minecraft, Play services, and the store.",
+            kept.len()
+        )));
+    }
+    for error in keep_errors {
+        emit(PlayEvent::Warning(format!(
+            "could not re-enable a required package: {error}"
+        )));
+    }
     if options.freeze_apps {
+        // Remove the heavy user apps outright: `pm uninstall --user 0` drops the
+        // per-user install and its data while the system image keeps the APK,
+        // so `restore_play_apps` can bring everything back offline.
+        let (removed, remove_errors) = adb
+            .uninstall_packages(&serial, PLAY_UNINSTALL_PACKAGES)
+            .await;
+        emit(PlayEvent::Note(format!(
+            "Removed {} unused app(s) from the owner user.",
+            removed.len()
+        )));
+        for error in remove_errors {
+            emit(PlayEvent::Warning(format!(
+                "could not remove an unused app: {error}"
+            )));
+        }
         let (changed, errors) = adb.disable_packages(&serial, PLAY_FREEZE_PACKAGES).await;
         emit(PlayEvent::Note(format!(
             "Freed guest memory by disabling {} unused packages.",
@@ -556,6 +689,10 @@ where
             )));
         }
     }
+    // Play never leaves the launcher disabled, only stopped. Enabling first
+    // also repairs an AVD that an older build or the user left without a home
+    // screen.
+    let _ = adb.enable_packages(&serial, PLAY_STOP_LAUNCHERS).await;
     // Evict the Android home launcher from memory before the game comes forward.
     // This is temporary (no package state change), so it also applies when app
     // freezing is turned off.

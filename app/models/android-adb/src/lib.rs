@@ -414,11 +414,20 @@ impl Adb {
         serial: &str,
         packages: &[&str],
     ) -> (Vec<String>, Vec<String>) {
-        let list = self
+        let disabled_list = self
             .shell(serial, &["pm", "list", "packages", "-d"])
             .await
             .unwrap_or_default();
-        let already_disabled: Vec<&str> = list
+        let installed_list = self
+            .shell(serial, &["pm", "list", "packages"])
+            .await
+            .unwrap_or_default();
+        let already_disabled: Vec<&str> = disabled_list
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let installed: Vec<&str> = installed_list
             .lines()
             .filter_map(|line| line.strip_prefix("package:"))
             .map(str::trim_end)
@@ -431,6 +440,11 @@ impl Adb {
                 continue;
             }
             if already_disabled.contains(package) {
+                continue;
+            }
+            // An AVD image may not ship every package in the list; asking
+            // PackageManager to disable a missing package only produces noise.
+            if !installed.contains(package) {
                 continue;
             }
             match self
@@ -476,11 +490,20 @@ impl Adb {
         serial: &str,
         packages: &[&str],
     ) -> (Vec<String>, Vec<String>) {
-        let list = self
+        let enabled_list = self
             .shell(serial, &["pm", "list", "packages", "-e"])
             .await
             .unwrap_or_default();
-        let already_enabled: Vec<&str> = list
+        let known_list = self
+            .shell(serial, &["pm", "list", "packages", "-u"])
+            .await
+            .unwrap_or_default();
+        let already_enabled: Vec<&str> = enabled_list
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let known: Vec<&str> = known_list
             .lines()
             .filter_map(|line| line.strip_prefix("package:"))
             .map(str::trim_end)
@@ -495,10 +518,116 @@ impl Adb {
             if already_enabled.contains(package) {
                 continue;
             }
+            // Skip packages this system image does not contain at all; some
+            // images omit `com.android.launcher3` or AR Core. A package that
+            // exists but was uninstalled for the user is left to
+            // [`Self::install_existing_packages`].
+            if !known.contains(package) {
+                continue;
+            }
             // `pm enable` without `--user` resets both the per-user and the
             // component state. `--user 0` leaves system apps disabled again on
             // the next boot, so the full enable form is required here.
             match self.shell(serial, &["pm", "enable", package]).await {
+                Ok(_) => changed.push((*package).to_owned()),
+                Err(error) => errors.push(format!("{package}: {error}")),
+            }
+        }
+        (changed, errors)
+    }
+
+    /// Remove packages for the owner user without deleting the system-image
+    /// copy.
+    ///
+    /// `pm uninstall --user 0` drops the per-user install and its data while
+    /// the read-only APK stays on the system image, so
+    /// [`Self::install_existing_packages`] can restore it locally. Packages
+    /// that are not installed on this image are skipped.
+    pub async fn uninstall_packages(
+        &self,
+        serial: &str,
+        packages: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let listing = self
+            .shell(serial, &["pm", "list", "packages"])
+            .await
+            .unwrap_or_default();
+        let installed: Vec<&str> = listing
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for package in packages {
+            if let Err(error) = validate_package(package) {
+                errors.push(format!("{package}: {error}"));
+                continue;
+            }
+            if !installed.contains(package) {
+                continue;
+            }
+            match self
+                .shell(serial, &["pm", "uninstall", "--user", "0", package])
+                .await
+            {
+                Ok(output) if output.trim() == "Success" => {
+                    changed.push((*package).to_owned());
+                }
+                Ok(output) => errors.push(format!("{package}: {}", output.trim())),
+                Err(error) => errors.push(format!("{package}: {error}")),
+            }
+        }
+        if !changed.is_empty() {
+            // Drop processes and caches left behind by the removed packages.
+            let _ = self.shell(serial, &["am", "kill-all"]).await;
+            let _ = self.shell(serial, &["pm", "trim-caches", "64M"]).await;
+        }
+        (changed, errors)
+    }
+
+    /// Reinstall packages previously removed with `pm uninstall --user 0`.
+    ///
+    /// Only packages that exist on the system image but are missing from the
+    /// owner user are touched; installed packages are left to
+    /// [`Self::enable_packages`], which fixes a disabled state.
+    pub async fn install_existing_packages(
+        &self,
+        serial: &str,
+        packages: &[&str],
+    ) -> (Vec<String>, Vec<String>) {
+        let all = self
+            .shell(serial, &["pm", "list", "packages", "-u"])
+            .await
+            .unwrap_or_default();
+        let installed = self
+            .shell(serial, &["pm", "list", "packages"])
+            .await
+            .unwrap_or_default();
+        let all: Vec<&str> = all
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let installed: Vec<&str> = installed
+            .lines()
+            .filter_map(|line| line.strip_prefix("package:"))
+            .map(str::trim_end)
+            .collect();
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for package in packages {
+            if let Err(error) = validate_package(package) {
+                errors.push(format!("{package}: {error}"));
+                continue;
+            }
+            if !all.contains(package) || installed.contains(package) {
+                continue;
+            }
+            match self
+                .shell(serial, &["pm", "install-existing", "--user", "0", package])
+                .await
+            {
                 Ok(_) => changed.push((*package).to_owned()),
                 Err(error) => errors.push(format!("{package}: {error}")),
             }

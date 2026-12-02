@@ -570,27 +570,43 @@ the host is set to 150% and unmuted with `pactl`; a missing or failing `pactl`
 only produces a warning. Together these bring gameplay audio up to the level of
 other desktop applications.
 
-Before starting the target app, Play reclaims guest RAM by disabling apps that
-a single-game kiosk does not need: Google Search and its interactor, the Latin
-IME, launcher, Dialer, Messages, Gmail, Maps, YouTube, Play Books/Music/Movies,
-Deskclock, Camera, Print Spooler, Cell Broadcast, Traceur, AR Core, and others.
-Google Play services (`com.google.android.gms`), the Play Store
-(`com.android.vending`), Minecraft, and all core Android services are left
-untouched. `pm disable-user` is persistent for the owner user, so the apps stay
-frozen across subsequent boots; Play skips packages that are already disabled.
-`am kill-all` and `pm trim-caches 64M` run after disabling so cached processes
-release their pages immediately. Play additionally runs `am force-stop` on the
-home-launcher packages (`com.google.android.apps.nexuslauncher` and
-`com.android.launcher3`) every session, including when app freezing is off, so
-the launcher cannot remain resident behind the pinned game. `tune_interactive` also caps
-`background_process_limit` to one and turns off account sync and Wi-Fi scanning
-for the same reason. Kernel-level tuning (zram, lowmemorykiller sysfs) is not
-available: this is a user build with an unprivileged ADB shell, so the app-layer
-freeze is the effective control. Pass `bdctl emulator play --no-freeze` to keep
-all apps enabled, or run `bdctl emulator restore-apps --avd NAME` to re-enable
-the frozen set. Restore uses `pm enable` without `--user`, which is the form
-that persists for system apps, and waits for PackageManagerService to flush its
-state before shutting the guest down.
+Before starting the target app, Play trims the guest to the packages a
+single-game kiosk needs. Two lists drive this. The first is removed outright
+with `pm uninstall --user 0`: Calendar, the AOSP camera, Android Auto
+(`com.google.android.projection.gearhead`), Gmail, Maps, the Google app and its
+voice-search entry points, Speech Recognition & Synthesis, YouTube, Play
+Books/Music/Movies, Drive, Messages, Duo, Deskclock, Photos, Dialer, Markup,
+Sound Picker, and AR Core. `pm uninstall --user 0` drops the per-user install
+and its data while the read-only system-image copy keeps the APK, so
+`restore-apps` reinstalls everything offline with `pm install-existing`. The
+second list is disabled with `pm disable-user`: the bundled IMEs, Chrome, the
+print stack, cell broadcast and carrier stubs, Traceur, dynamic-system and
+managed-provisioning tooling, emulator multi-display, wallpaper pickers, and
+other optional system apps. Google Play services (`com.google.android.gms`), the
+Play Store (`com.android.vending`), Minecraft, and every core Android service
+stay enabled. Both forms persist for the owner user, so the guest stays trimmed
+across boots and Play skips packages that are already in the requested state.
+`am kill-all` and `pm trim-caches 64M` run after removal so cached processes
+release their pages immediately.
+
+The home launcher is never disabled or uninstalled. Play enables
+`com.google.android.apps.nexuslauncher` and `com.android.launcher3`, then runs
+`am force-stop` on them every session, including when app freezing is off, so
+the process cannot remain resident behind the pinned game while the later
+emulator-window session still has a home screen. Non-Play launches
+(`bdctl emulator run` and the GUI window path) call `ensure_launch_packages`
+after boot to re-enable the game, Play services, the store, and the launcher;
+this repairs an AVD that an older build left with the launcher disabled. Frozen
+apps stay frozen in those sessions: that is the requested kiosk state.
+`tune_interactive` also caps `background_process_limit` to one and turns off
+account sync and Wi-Fi scanning for the same reason. Kernel-level tuning (zram,
+lowmemorykiller sysfs) is not available: this is a user build with an
+unprivileged ADB shell, so the app-layer cleanup is the effective control. Pass
+`bdctl emulator play --no-freeze` to leave the guest untouched, or run
+`bdctl emulator restore-apps --avd NAME` to reinstall the removed apps and
+re-enable the frozen set. Restore uses `pm enable` without `--user`, which is
+the form that persists for system apps, and waits for PackageManagerService to
+flush its state before shutting the guest down.
 
 Long-session responsiveness is improved without claiming a new renderer: the
 launcher disables boot animations and metrics, disables both cameras, keeps the
