@@ -2,21 +2,26 @@
 //!
 //! The official Linux, macOS, and Windows release archives are downloaded from
 //! GitHub into `runtime/scrcpy/<version>`, verified against the SHA-256 digest
-//! published by the release API, and extracted inside the project home. A
-//! system scrcpy on `PATH` is preferred when it is new enough; nothing is
+//! published by the release API, and extracted inside the project home. The
+//! client is pinned to the last SDL2 release: the emulator's H.264 encoder
+//! writes BT.601 limited-range YUV without color metadata, which SDL2 renders
+//! correctly, while SDL3 (scrcpy 4+) assumes BT.709 and shifts hues. A
+//! color-compatible 3.x system scrcpy on `PATH` is preferred; nothing is
 //! installed system-wide.
 
 use crate::archive;
 use crate::download::{Artifact, Downloader};
 use crate::{ProvisionError, now_unix_secs, remove_tree_checked, write_json_atomic};
 use bd_home::Home;
-use emulator_android::{ScrcpyInstallation, find_scrcpy_in, parse_scrcpy_version};
+use emulator_android::{
+    SCRCPY_PINNED_MAJOR, SCRCPY_PINNED_RELEASE, ScrcpyInstallation, find_scrcpy_in,
+    parse_scrcpy_version,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const RELEASE_URL: &str = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest";
-const MINIMUM_GAMEPAD_MAJOR: u32 = 3;
+const RELEASE_BASE: &str = "https://api.github.com/repos/Genymobile/scrcpy/releases/tags";
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -49,17 +54,18 @@ pub struct ScrcpyEnsure {
     pub warning: Option<String>,
 }
 
-/// Return a scrcpy installation with UHID gamepad support, downloading the
-/// latest official release into the project runtime when necessary.
+/// Return a color-compatible scrcpy installation with UHID gamepad support,
+/// downloading the pinned official release into the project runtime when
+/// necessary.
 ///
-/// A working system scrcpy 3 or newer is used as-is. If a scrcpy 2.x is
-/// available but the download fails, it is returned with a warning so mouse and
-/// keyboard input still work.
+/// A working SDL2-based 3.x scrcpy is used as-is. If a 2.x or a newer SDL3
+/// release is the only installation available and the download fails, it is
+/// returned with a warning so the input bridge still works.
 pub fn ensure(home: &Home) -> Result<ScrcpyEnsure, ProvisionError> {
     let existing = find_scrcpy_in(home).ok();
     if let Some(found) = existing
         .as_ref()
-        .filter(|found| found.major >= MINIMUM_GAMEPAD_MAJOR)
+        .filter(|found| found.major == SCRCPY_PINNED_MAJOR)
     {
         return Ok(ScrcpyEnsure {
             installation: found.clone(),
@@ -67,7 +73,7 @@ pub fn ensure(home: &Home) -> Result<ScrcpyEnsure, ProvisionError> {
         });
     }
 
-    match install_latest(home) {
+    match install_pinned(home) {
         Ok(installation) => Ok(ScrcpyEnsure {
             installation,
             warning: None,
@@ -75,8 +81,8 @@ pub fn ensure(home: &Home) -> Result<ScrcpyEnsure, ProvisionError> {
         Err(error) => match existing {
             Some(installation) => Ok(ScrcpyEnsure {
                 warning: Some(format!(
-                    "could not download scrcpy 3 or newer ({error}); using scrcpy {}.x for mouse \
-                     and keyboard only",
+                    "could not download scrcpy {SCRCPY_PINNED_RELEASE} ({error}); using scrcpy \
+                     {}.x, which may not forward the gamepad or match the guest's colors",
                     installation.major
                 )),
                 installation,
@@ -86,12 +92,13 @@ pub fn ensure(home: &Home) -> Result<ScrcpyEnsure, ProvisionError> {
     }
 }
 
-/// Download and install the latest official scrcpy release inside the project
+/// Download and install the pinned official scrcpy release inside the project
 /// runtime. Reuses an already installed copy of the same version.
-pub fn install_latest(home: &Home) -> Result<ScrcpyInstallation, ProvisionError> {
+pub fn install_pinned(home: &Home) -> Result<ScrcpyInstallation, ProvisionError> {
     home.ensure_layout()?;
     let downloader = Downloader::new();
-    let release_text = downloader.get_text(RELEASE_URL)?;
+    let release_url = format!("{RELEASE_BASE}/{SCRCPY_PINNED_RELEASE}");
+    let release_text = downloader.get_text(&release_url)?;
     let release: Release = serde_json::from_str(&release_text)?;
     let version = release.tag_name.trim_start_matches('v').to_owned();
     if version.is_empty() {
@@ -290,10 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn selects_the_host_release_asset() {
-        let name = asset_name("v5.0.1").expect("asset");
+    fn selects_the_pinned_host_release_asset() {
+        let name = asset_name(SCRCPY_PINNED_RELEASE).expect("asset");
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            assert_eq!(name, "scrcpy-linux-x86_64-v5.0.1.tar.gz");
+            assert_eq!(name, "scrcpy-linux-x86_64-v3.3.4.tar.gz");
         }
     }
 
@@ -303,19 +310,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let (root, home) = temp_home("ensure");
-        let directory = home.runtime_dir().join("scrcpy").join("99.0.0");
+        let directory = home.runtime_dir().join("scrcpy").join("3.99.0");
         std::fs::create_dir_all(&directory).expect("scrcpy directory");
         let script = directory.join("scrcpy");
         std::fs::write(
             &script,
-            "#!/bin/sh\necho 'scrcpy 99.0.0 <https://github.com/Genymobile/scrcpy>'\n",
+            "#!/bin/sh\necho 'scrcpy 3.99.0 <https://github.com/Genymobile/scrcpy>'\n",
         )
         .expect("script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
 
         let ensured = ensure(&home).expect("ensure");
-        assert_eq!(ensured.installation.major, 99);
+        assert_eq!(ensured.installation.major, SCRCPY_PINNED_MAJOR);
         assert!(ensured.warning.is_none());
         let _ = std::fs::remove_dir_all(root);
     }

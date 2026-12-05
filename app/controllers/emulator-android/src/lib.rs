@@ -40,8 +40,9 @@ pub use launch::{
 pub use play::{
     MachineProfile, PLAY_FREEZE_PACKAGES, PLAY_KEEP_PACKAGES, PLAY_STOP_LAUNCHERS,
     PLAY_UNINSTALL_PACKAGES, PlayEvent, PlayMode, PlayOptions, PlayReport, RestoreReport,
-    ScrcpyInstallation, ScrcpyQuality, build_scrcpy_args, ensure_launch_packages, find_scrcpy,
-    find_scrcpy_in, parse_scrcpy_version, play, restore_play_apps, scrcpy_install_hint,
+    SCRCPY_PINNED_MAJOR, SCRCPY_PINNED_RELEASE, ScrcpyInstallation, ScrcpyQuality,
+    build_scrcpy_args, ensure_launch_packages, find_scrcpy, find_scrcpy_in, parse_scrcpy_version,
+    play, restore_play_apps, scrcpy_install_hint,
 };
 pub use resolution::{
     DEFAULT_MAX_HEIGHT, DEFAULT_MAX_WIDTH, ResolutionChoice, ResolutionPlan, density_for,

@@ -370,7 +370,8 @@ here.
 | 2026-11-28 | Guest 440 Hz tone through `emulator play` windowed mode | Pass; isolated sink capture RMS 1198 with 440 Hz component |
 | 2026-11-28 | Play-time app freeze on API 29 | Pass; 30 unused packages disabled, Google Search/IME/launcher/YouTube/Gmail processes absent from `dumpsys meminfo`, GMS and Minecraft retained, game still resumed |
 | 2026-11-28 | `bdctl emulator restore-apps --avd bd-api29` | Pass; disabled-package count dropped from 36 to 6 (remaining six are pre-existing image defaults), state persisted across reboot |
-| 2026-11-28 | Play color and volume tuning on API 29 | Pass; guest brightness 255, music/system/notification volumes 15, host qemu sink input 150% and unmuted, `color-range=full`/`color-space=bt709` accepted by the scrcpy encoder, no launcher process while Minecraft resumed |
+| 2026-11-28 | Play color and volume tuning on API 29 | Pass (color claim superseded 2026-12-05); guest brightness 255, music/system/notification volumes 15, host qemu sink input 150% and unmuted, `color-range=full`/`color-space=bt709` codec options accepted but ignored by the encoder, no launcher process while Minecraft resumed |
+| 2026-12-05 | scrcpy color accuracy on API 29 | Pass; encoder emits BT.601 limited YUV with `video_signal_type_present_flag=0`; pinned scrcpy 3.3.4 (SDL2) renders the six primaries within 1/255 of `screencap`, scrcpy 5.0.1 (SDL3) renders green as 206/255 |
 
 ## Compatibility policy
 

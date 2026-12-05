@@ -110,14 +110,17 @@ fn ensure_input_bridge(
     tx: &mpsc::Sender<Event>,
 ) -> Option<emulator_android::ScrcpyInstallation> {
     let existing = emulator_android::find_scrcpy_in(home).ok();
-    if existing.as_ref().is_some_and(|found| found.major >= 3) {
+    if existing
+        .as_ref()
+        .is_some_and(|found| found.major == emulator_android::SCRCPY_PINNED_MAJOR)
+    {
         return existing;
     }
 
-    let _ = tx.send(Event::Log(
-        "Automatic input integration: downloading the latest scrcpy into the project runtime..."
-            .to_owned(),
-    ));
+    let _ = tx.send(Event::Log(format!(
+        "Automatic input integration: downloading scrcpy {} into the project runtime...",
+        emulator_android::SCRCPY_PINNED_RELEASE
+    )));
     match provision::scrcpy::ensure(home) {
         Ok(ensured) => {
             if let Some(warning) = ensured.warning {

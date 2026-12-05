@@ -19,6 +19,22 @@ use tokio::process::Command;
 
 const SCRCPY_INSTALL_HINT: &str = "sudo dnf install scrcpy";
 
+/// The newest scrcpy release built against SDL2.
+///
+/// The emulator's H.264 encoder converts the guest framebuffer to BT.601
+/// limited-range YUV and leaves the SPS `video_signal_type` unset. SDL2 always
+/// decodes such a stream with BT.601 coefficients, which matches the encoder.
+/// scrcpy 4.0 migrated to SDL3, which treats an unspecified colorspace as
+/// BT.709 limited and visibly shifts every hue. This release also carries UHID
+/// mouse, keyboard, and gamepad support, so it keeps the full input bridge.
+pub const SCRCPY_PINNED_RELEASE: &str = "v3.3.4";
+
+/// Major version of [`SCRCPY_PINNED_RELEASE`].
+///
+/// Any 3.x client is SDL2-based and color-compatible; newer majors are kept
+/// only as a fallback when no 3.x client can be installed.
+pub const SCRCPY_PINNED_MAJOR: u32 = 3;
+
 #[derive(Debug, Clone)]
 pub struct ScrcpyInstallation {
     pub path: PathBuf,
@@ -602,6 +618,15 @@ where
     } else {
         None
     };
+    if let Some(found) = &scrcpy
+        && found.major > SCRCPY_PINNED_MAJOR
+    {
+        emit(PlayEvent::Warning(format!(
+            "scrcpy {}.x assumes BT.709 for the emulator's BT.601 stream, so colors will be \
+             shifted; install scrcpy {SCRCPY_PINNED_RELEASE} for exact colors.",
+            found.major
+        )));
+    }
     let adb = isolated_adb(home)?;
 
     emit(PlayEvent::Stage(if options.mode == PlayMode::Scrcpy {
@@ -963,14 +988,20 @@ pub fn find_scrcpy() -> Result<ScrcpyInstallation, EmulatorError> {
 
 /// Find the best scrcpy installation in the project runtime or on `PATH`.
 ///
-/// Project-local copies are installed by `provision::scrcpy`; a system scrcpy
-/// is still accepted, and the highest major version wins.
+/// Project-local copies are installed by `provision::scrcpy`. SDL2-based 3.x
+/// releases are preferred over newer 4+ releases: the guest encoder writes
+/// BT.601 limited-range YUV without color metadata, which SDL2 assumes and
+/// SDL3's BT.709 assumption renders wrong. A working `BEDROCKDROID_SCRCPY`
+/// override is honored as-is (including a newer release, which triggers a color
+/// warning); a broken override is ignored so it cannot block Play.
 pub fn find_scrcpy_in(home: &Home) -> Result<ScrcpyInstallation, EmulatorError> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("BEDROCKDROID_SCRCPY") {
-        candidates.push(PathBuf::from(path));
+    if let Some(path) = std::env::var_os("BEDROCKDROID_SCRCPY")
+        && let Ok(found) = probe_scrcpy(PathBuf::from(path))
+    {
+        return Ok(found);
     }
 
+    let mut candidates = Vec::new();
     let runtime = home.runtime_dir().join("scrcpy");
     for candidate in path_candidates(&runtime, "scrcpy") {
         if candidate.is_file() {
@@ -997,7 +1028,7 @@ pub fn find_scrcpy_in(home: &Home) -> Result<ScrcpyInstallation, EmulatorError> 
             Ok(found) => {
                 if best
                     .as_ref()
-                    .is_none_or(|current| found.major > current.major)
+                    .is_none_or(|current| prefer_sdl2_scrcpy(&found, current))
                 {
                     best = Some(found);
                 }
@@ -1010,6 +1041,20 @@ pub fn find_scrcpy_in(home: &Home) -> Result<ScrcpyInstallation, EmulatorError> 
         }
     }
     best.ok_or_else(|| first_error.unwrap_or(EmulatorError::ScrcpyMissing))
+}
+
+/// Prefer an SDL2-based 3.x client even when a newer SDL3 release is present,
+/// because only SDL2 decodes the guest's untagged BT.601 stream with the
+/// matching matrix. Newer releases remain a fallback when no 3.x client exists.
+fn prefer_sdl2_scrcpy(candidate: &ScrcpyInstallation, current: &ScrcpyInstallation) -> bool {
+    match (
+        candidate.major == SCRCPY_PINNED_MAJOR,
+        current.major == SCRCPY_PINNED_MAJOR,
+    ) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => candidate.major > current.major,
+    }
 }
 
 fn probe_scrcpy(path: PathBuf) -> Result<ScrcpyInstallation, EmulatorError> {
@@ -1066,13 +1111,13 @@ pub fn parse_scrcpy_version(output: &str) -> (Option<u32>, String) {
 /// older AVDs anyway. Video follows the selected quality preset so the guest
 /// encoder does not compete with the game for vCPU time.
 ///
-/// Color options must use the integer values of Android's `MediaFormat`
-/// constants: `COLOR_RANGE_FULL = 1`, `COLOR_STANDARD_BT709 = 1`, and
-/// `COLOR_TRANSFER_SDR_VIDEO = 3`. scrcpy's server writes these keys as
-/// integers itself and passes codec options through with the type given on the
-/// command line, so string values would overwrite them with the wrong type and
-/// the encoder would keep emitting a limited-range stream with unspecified
-/// color primaries.
+/// No color codec options are passed. The emulator's encoder emits BT.601
+/// limited-range YUV and never writes the VUI color metadata, and it ignores
+/// `color-range`, `color-standard`, and `color-transfer`; the client is pinned
+/// to an SDL2-based release ([`SCRCPY_PINNED_RELEASE`]), whose fixed BT.601
+/// decoder matches it. Asking for full-range BT.709 would only break encoders
+/// that do honor the request, because the SDL2 client would still read the
+/// result as BT.601 limited.
 ///
 /// scrcpy 5+ attempts VAAPI hardware decoding by default. The guest's software
 /// H.264 encoder emits Constrained Baseline, which this host's VAAPI driver
@@ -1101,15 +1146,6 @@ pub fn build_scrcpy_args(
         // 2.0 renamed the codec and buffer options; older clients reject the
         // new spelling outright.
         args.push("--video-codec=h264".to_owned());
-        // Use the full 0-255 luma range and BT.709 primaries/transfer. The
-        // default limited range wastes 16 levels at each end, which crushes
-        // dark scenes and makes gradual gradients band on this 8-bit encoder.
-        // These are MediaFormat integer constants, not strings: scrcpy's server
-        // applies codec options with the type supplied on the command line.
-        args.push(
-            "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3"
-                .to_owned(),
-        );
         // Keep the decoder queue empty. Any positive buffer adds latency
         // without improving throughput on a local ADB connection.
         args.push("--video-buffer=0".to_owned());
@@ -1251,7 +1287,6 @@ mod tests {
                 "--no-clipboard-autosync",
                 "--stay-awake",
                 "--video-codec=h264",
-                "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3",
                 "--video-buffer=0",
                 "--fullscreen",
                 "--keyboard=uhid",
@@ -1292,13 +1327,14 @@ mod tests {
     }
 
     #[test]
-    fn modern_scrcpy_requests_full_range_color_with_mediaformat_types() {
-        let args = build_scrcpy_args("emulator-5554", 3, false, ScrcpyQuality::Balanced);
-        assert!(args.iter().any(|arg| {
-            arg == "--video-codec-options=color-range:int=1,color-standard:int=1,color-transfer:int=3"
-        }));
-        let legacy = build_scrcpy_args("emulator-5554", 1, false, ScrcpyQuality::Balanced);
-        assert!(!legacy.iter().any(|arg| arg.contains("color-range")));
+    fn leaves_color_metadata_to_the_sdl2_client() {
+        for major in 1..=5 {
+            let args = build_scrcpy_args("emulator-5554", major, false, ScrcpyQuality::Balanced);
+            assert!(
+                !args.iter().any(|arg| arg.contains("--video-codec-options")),
+                "{major}"
+            );
+        }
     }
 
     #[test]
@@ -1478,20 +1514,64 @@ mod tests {
             &AndroidEnvironment::empty(),
         )
         .expect("home");
-        let directory = home.runtime_dir().join("scrcpy").join("99.0.0");
+        let directory = home.runtime_dir().join("scrcpy").join("3.99.0");
         std::fs::create_dir_all(&directory).expect("scrcpy directory");
         let script = directory.join("scrcpy");
         std::fs::write(
             &script,
-            "#!/bin/sh\necho 'scrcpy 99.0.0 <https://github.com/Genymobile/scrcpy>'\n",
+            "#!/bin/sh\necho 'scrcpy 3.99.0 <https://github.com/Genymobile/scrcpy>'\n",
         )
         .expect("script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .expect("executable");
 
         let found = find_scrcpy_in(&home).expect("project scrcpy");
-        assert_eq!(found.major, 99);
+        assert_eq!(found.major, SCRCPY_PINNED_MAJOR);
         assert_eq!(found.path, script);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prefers_sdl2_scrcpy_over_newer_release() {
+        use bd_home::{AndroidEnvironment, Home};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("bd-scrcpy-prefer-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let home = Home::resolve(
+            Some(&root.join("project")),
+            &root,
+            &AndroidEnvironment::empty(),
+        )
+        .expect("home");
+        let runtime = home.runtime_dir().join("scrcpy");
+        let mut scripts = Vec::new();
+        for version in ["5.0.1", "3.3.4"] {
+            let directory = runtime.join(version);
+            std::fs::create_dir_all(&directory).expect("scrcpy directory");
+            let script = directory.join("scrcpy");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho 'scrcpy {version} <https://github.com/Genymobile/scrcpy>'\n"
+                ),
+            )
+            .expect("script");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+            scripts.push(script);
+        }
+
+        let found = find_scrcpy_in(&home).expect("project scrcpy");
+        assert_eq!(found.major, SCRCPY_PINNED_MAJOR);
+        assert_eq!(found.path, scripts[1]);
+        assert_eq!(SCRCPY_PINNED_RELEASE, "v3.3.4");
         let _ = std::fs::remove_dir_all(root);
     }
 }

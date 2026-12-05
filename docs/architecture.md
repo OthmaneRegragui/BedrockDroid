@@ -485,10 +485,10 @@ shuts the emulator down. Gaming mode adds pointer capture and a wildcard guest
 bar override.
 
 `bdctl emulator play` and the GUI's Play action use scrcpy by default. The
-launcher first looks for scrcpy in the project runtime and on `PATH`; if it is
-missing or older than 3, the latest official release is downloaded into
-`runtime/scrcpy/<version>` and verified against the SHA-256 digest published by
-GitHub. It boots the emulator headless and attaches a scrcpy client with
+launcher first looks for scrcpy in the project runtime and on `PATH`; it prefers
+an SDL2-based 3.x client and, if none is present, downloads the pinned v3.3.4
+release into `runtime/scrcpy/<version>`, verified against the SHA-256 digest
+published by GitHub. It boots the emulator headless and attaches a scrcpy client with
 `--keyboard=uhid`, `--mouse=uhid`, and, on scrcpy 3+, `--gamepad=uhid`, so
 Android sees real UHID devices rather than the emulator window's keyboard and
 touch translation. The guest boots with `hw.audioOutput=yes`, no `-no-audio`
@@ -552,18 +552,29 @@ Nothing is installed system-wide.
 Play also normalizes picture and sound before the game comes forward. The
 guest display is pinned to `screen_brightness=255` with automatic brightness and
 Night Light off — the scanned image shipped at 102/255, which crushed shadow
-detail in every captured frame. scrcpy 2+ requests full-range BT.709 color from
-the H.264 encoder with the MediaFormat integer values (`color-range:int=1`,
-`color-standard:int=1`, `color-transfer:int=3`): scrcpy's server applies codec
-options with the type supplied on the command line, so string values would
-overwrite its integer `color-range` key with the wrong type and leave the
-encoder at limited range with unspecified primaries. This lets all 8-bit luma
-levels reach the display and reduces banding in dark gradients. scrcpy 5+
-defaults to VAAPI hardware decoding, but this host's VAAPI driver does not
-expose the Constrained Baseline profile emitted by the guest's software
-encoder; FFmpeg logged a profile error and a failed hwaccel init on every
-connection before falling back to software. Play passes `--hwdec=disabled` so
-the stream goes straight to the software decoder without the failed attempt.
+detail in every captured frame.
+
+Color accuracy required pinning the client, not the encoder. The emulator's
+software H.264 encoder always converts RGB to BT.601 limited-range YUV and
+leaves the SPS `video_signal_type` unset, so the stream carries no VUI matrix or
+range. The encoder also ignores the `color-range`, `color-standard`, and
+`color-transfer` codec options, and its matrix stays BT.601 from 1280x800
+through 2560x1600. scrcpy 4.0 migrated from SDL2 to SDL3; SDL3 maps an
+unspecified colorspace to BT.709 limited and visibly shifts every hue, while the
+SDL2 renderer uses BT.601 limited and matches the stream. Play therefore prefers
+an SDL2-based 3.x client and downloads the pinned v3.3.4 release when none is
+available. Measured against the guest's `screencap` output, scrcpy 3.3.4 renders
+the six test primaries with a maximum channel error of 1/255; scrcpy 5.0.1
+renders green as 206 instead of 255 and red with 30 points of extra green. The
+Play argv deliberately passes no color codec options, because forcing full-range
+BT.709 would disagree with the SDL2 matrix on any encoder that honors the
+request. A newer client selected through `BEDROCKDROID_SCRCPY` still works but
+Play warns about shifted colors. scrcpy 5+ defaults to VAAPI hardware decoding,
+but this host's VAAPI driver does not expose the Constrained Baseline profile
+emitted by the guest's software encoder; FFmpeg logs a profile error and a
+failed hwaccel init on every connection before falling back to software. Play
+passes `--hwdec=disabled` on 5+ so the stream goes straight to the software
+decoder; the pinned 3.3.4 client decodes in software already.
 Guest `volume_music`, `volume_system`, and
 `volume_notification` are set to 15, and the emulator's PulseAudio sink input on
 the host is set to 150% and unmuted with `pactl`; a missing or failing `pactl`

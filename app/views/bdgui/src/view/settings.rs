@@ -235,7 +235,7 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Every Play session pins the guest panel to full brightness, sets full-range BT.709 color metadata with the integer MediaFormat types the encoder needs, and uses software decoding on scrcpy 5+ because this host's VAAPI cannot decode the guest's H.264 profile. It also force-stops the Android home launcher, maxes guest audio streams, and raises the emulator's host volume to 150%. Freeze unused apps additionally uninstalls Calendar, Camera, Android Auto, Gmail, Maps, the Google app, speech recognition, and other heavy apps for the owner user, and disables optional system apps such as the bundled IMEs, Chrome, and the print stack. Google Play services, the Play Store, and the game stay enabled, and later emulator-window launches re-enable the home launcher. Cleanup persists across boots; uncheck the option and use `bdctl emulator restore-apps` to bring those apps back.",
+                    "Every Play session pins the guest panel to full brightness and uses the pinned SDL2-based scrcpy 3.3.4 client, because the guest encoder emits BT.601 limited-range YUV without color metadata and newer SDL3 clients assume BT.709 and shift hues. It also force-stops the Android home launcher, maxes guest audio streams, and raises the emulator's host volume to 150%. Freeze unused apps additionally uninstalls Calendar, Camera, Android Auto, Gmail, Maps, the Google app, speech recognition, and other heavy apps for the owner user, and disables optional system apps such as the bundled IMEs, Chrome, and the print stack. Google Play services, the Play Store, and the game stay enabled, and later emulator-window launches re-enable the home launcher. Cleanup persists across boots; uncheck the option and use `bdctl emulator restore-apps` to bring those apps back.",
                 )
                 .small()
                 .color(MUTED),
@@ -251,7 +251,7 @@ impl BedrockGui {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Scrcpy mode boots Android headless and opens scrcpy, forwarding the host mouse, keyboard, and gamepad as UHID devices. scrcpy is downloaded into the project runtime on first use; a system scrcpy on PATH is also used. scrcpy 3 or newer adds gamepad forwarding. Without scrcpy, Play falls back to the emulator window, where the keyboard works but mouse clicks become touches. Guest audio reaches the host through the emulator in either mode.",
+                    "Scrcpy mode boots Android headless and opens scrcpy, forwarding the host mouse, keyboard, and gamepad as UHID devices. scrcpy 3.3.4 is downloaded into the project runtime on first use; a color-compatible SDL2-based 3.x system scrcpy on PATH is also used, while 4+ clients assume BT.709 and shift the guest's colors. scrcpy 3 adds gamepad forwarding. Without scrcpy, Play falls back to the emulator window, where the keyboard works but mouse clicks become touches. Guest audio reaches the host through the emulator in either mode.",
                 )
                 .small()
                 .color(MUTED),

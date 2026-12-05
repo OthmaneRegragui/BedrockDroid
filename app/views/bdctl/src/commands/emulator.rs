@@ -317,10 +317,11 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             } else {
                 if emulator_android::find_scrcpy_in(home)
                     .ok()
-                    .is_none_or(|found| found.major < 3)
+                    .is_none_or(|found| found.major != emulator_android::SCRCPY_PINNED_MAJOR)
                 {
                     println!(
-                        "Scrcpy mode: downloading the latest scrcpy into the project runtime..."
+                        "Scrcpy mode: downloading scrcpy {} into the project runtime...",
+                        emulator_android::SCRCPY_PINNED_RELEASE
                     );
                 }
                 let ensured = provision::scrcpy::ensure(home)
