@@ -7,7 +7,7 @@ use super::widgets::{
 };
 use crate::model::{BedrockGui, LaunchTarget, Page, RunPhase};
 use eframe::egui;
-use emulator_android::{GuestFolder, MachineProfile, TransferDirection};
+use emulator_android::{GuestFolder, MachineProfile};
 
 /// A small monospace log line plus row spacing. Used by `show_rows` so only
 /// the visible slice of the (up to 400-line) log is laid out each frame.
@@ -489,7 +489,7 @@ impl BedrockGui {
             });
             ui.label(
                 egui::RichText::new(
-                    "Copy Android's Downloads or Minecraft folder to this PC, or the other way around. Copying needs a running guest.",
+                    "Each button syncs the shared folder first: PC files go into Android, guest files come to this PC. A running guest is required.",
                 )
                 .small()
                 .color(MUTED),
@@ -501,28 +501,24 @@ impl BedrockGui {
                 ui.label(egui::RichText::new(folder.label()).small().strong());
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(copy_ready, egui::Button::new("From Android").small())
-                        .on_hover_text(format!("Copy {} from the guest to this PC", folder.label()))
-                        .clicked()
-                    {
-                        self.start_files(folder, TransferDirection::Pull);
-                    }
-                    if ui
-                        .add_enabled(copy_ready, egui::Button::new("To Android").small())
+                        .add_enabled(copy_ready, egui::Button::new("Open in Android").small())
                         .on_hover_text(format!(
-                            "Copy {} from this PC into the guest",
+                            "Sync {} from this PC into Android, then open it there",
                             folder.label()
                         ))
                         .clicked()
                     {
-                        self.start_files(folder, TransferDirection::Push);
+                        self.start_open_in_android(folder);
                     }
                     if ui
-                        .add_enabled(self.busy.is_none(), egui::Button::new("Open on PC").small())
-                        .on_hover_text("Open the staged folder in the file manager")
+                        .add_enabled(copy_ready, egui::Button::new("Open on PC").small())
+                        .on_hover_text(format!(
+                            "Sync {} from Android into this PC, then open it here",
+                            folder.label()
+                        ))
                         .clicked()
                     {
-                        self.start_open_folder(folder);
+                        self.start_open_on_pc(folder);
                     }
                 });
             }

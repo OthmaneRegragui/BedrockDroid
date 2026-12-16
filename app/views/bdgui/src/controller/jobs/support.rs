@@ -2,7 +2,7 @@
 
 use crate::model::{Event, LicenseDialog};
 use bd_home::Home;
-use emulator_android::{GuestFolder, TransferDirection};
+use emulator_android::GuestFolder;
 use std::fmt::Display;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -73,28 +73,52 @@ pub(super) fn display_error(error: impl Display) -> String {
     error.to_string()
 }
 
-/// Copy a curated guest folder between the running Android guest and this PC.
-pub(super) fn files_job(
+/// Copy the staged PC folder into the guest, then open it in Android.
+pub(super) fn open_in_android_job(
     home: &Home,
     tx: &mpsc::Sender<Event>,
     folder: GuestFolder,
     serial: &str,
-    direction: TransferDirection,
 ) -> Result<(), String> {
-    let label = format!("{} {}", direction.label(), folder.label());
-    report_stage(tx, format!("{label}..."))?;
+    report_stage(tx, format!("Syncing {} to Android...", folder.label()))?;
     let runtime = tokio_runtime()?;
     let adb = emulator_android::isolated_adb(home).map_err(display_error)?;
     let report = runtime
-        .block_on(emulator_android::transfer_files(
-            home, &adb, serial, folder, direction,
+        .block_on(emulator_android::sync_and_open_in_android(
+            home, &adb, serial, folder,
+        ))
+        .map_err(display_error)?;
+    if let Some(error) = &report.viewer_error {
+        let _ = tx.send(Event::Log(format!(
+            "{} synced to Android at {}, but no guest file manager opened it: {error}",
+            folder.label(),
+            report.guest_path
+        )));
+    } else {
+        let _ = tx.send(Event::Log(format!(
+            "{} synced to Android and opened at {}",
+            folder.label(),
+            report.guest_path
+        )));
+    }
+    Ok(())
+}
+
+/// Copy the guest folder into the staged PC folder, then open it on the PC.
+pub(super) fn open_on_pc_job(
+    home: &Home,
+    tx: &mpsc::Sender<Event>,
+    folder: GuestFolder,
+    serial: &str,
+) -> Result<(), String> {
+    report_stage(tx, format!("Syncing {} to this PC...", folder.label()))?;
+    let runtime = tokio_runtime()?;
+    let adb = emulator_android::isolated_adb(home).map_err(display_error)?;
+    let report = runtime
+        .block_on(emulator_android::sync_and_open_on_pc(
+            home, &adb, serial, folder,
         ))
         .map_err(display_error)?;
     let _ = tx.send(Event::Log(report.summary()));
     Ok(())
-}
-
-/// Open a staged guest folder in the desktop file manager.
-pub(super) fn open_folder_job(home: &Home, folder: GuestFolder) -> Result<(), String> {
-    emulator_android::open_host_dir(home, folder).map_err(display_error)
 }

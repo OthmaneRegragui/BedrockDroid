@@ -359,6 +359,24 @@ pub(crate) enum FilesCommand {
         #[arg(value_enum)]
         folder: FolderArg,
     },
+    /// Sync the staged PC folder into Android, then open it in the guest.
+    OpenAndroid {
+        #[arg(value_enum)]
+        folder: FolderArg,
+        #[arg(long, short = 's', default_value = "emulator-5554")]
+        serial: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sync the guest folder into this PC, then open it here.
+    OpenPc {
+        #[arg(value_enum)]
+        folder: FolderArg,
+        #[arg(long, short = 's', default_value = "emulator-5554")]
+        serial: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

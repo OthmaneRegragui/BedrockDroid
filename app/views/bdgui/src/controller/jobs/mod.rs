@@ -11,7 +11,7 @@ use install::{
 };
 use launch::{gaming_mode_job, launch_job, stop_job};
 use std::sync::mpsc;
-use support::{files_job, open_folder_job};
+use support::{open_in_android_job, open_on_pc_job};
 
 fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
     match job {
@@ -62,12 +62,12 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             serial,
             enabled,
         } => gaming_mode_job(home, tx, pid, &serial, enabled),
-        Job::Files {
-            folder,
-            serial,
-            direction,
-        } => finish(home, tx, files_job(home, tx, folder, &serial, direction)),
-        Job::OpenFolder { folder } => finish(home, tx, open_folder_job(home, folder)),
+        Job::OpenInAndroid { folder, serial } => {
+            finish(home, tx, open_in_android_job(home, tx, folder, &serial));
+        }
+        Job::OpenOnPc { folder, serial } => {
+            finish(home, tx, open_on_pc_job(home, tx, folder, &serial));
+        }
     }
 }
 

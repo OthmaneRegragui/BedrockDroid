@@ -106,6 +106,8 @@ pub struct FileTransferReport {
     pub bytes: u64,
     /// ADB's own final progress line, if any.
     pub output: String,
+    /// Set when the files synced but the guest had no file manager to open them.
+    pub viewer_error: Option<String>,
 }
 
 impl FileTransferReport {
@@ -184,7 +186,39 @@ pub async fn transfer_files(
         files,
         bytes,
         output: output.trim().lines().last().unwrap_or_default().to_owned(),
+        viewer_error: None,
     })
+}
+
+/// Sync the staged PC folder into the guest, then open it in Android's file
+/// manager. The "shared" folder therefore shows the same files on both sides.
+pub async fn sync_and_open_in_android(
+    home: &Home,
+    adb: &Adb,
+    serial: &str,
+    folder: GuestFolder,
+) -> Result<FileTransferReport, EmulatorError> {
+    let mut report = transfer_files(home, adb, serial, folder, TransferDirection::Push).await?;
+    if let Err(error) = adb.open_shared_folder(serial, &report.guest_path).await {
+        // The files are already synced; a missing guest viewer should not make
+        // the whole operation look like a failed transfer.
+        report.viewer_error = Some(error.to_string());
+        tracing::warn!(%error, "guest folder opened after sync failed");
+    }
+    Ok(report)
+}
+
+/// Sync the guest folder into the staged PC folder, then open it in the host
+/// file manager.
+pub async fn sync_and_open_on_pc(
+    home: &Home,
+    adb: &Adb,
+    serial: &str,
+    folder: GuestFolder,
+) -> Result<FileTransferReport, EmulatorError> {
+    let report = transfer_files(home, adb, serial, folder, TransferDirection::Pull).await?;
+    open_host_dir(home, folder)?;
+    Ok(report)
 }
 
 /// Open a staged folder in the desktop file manager.

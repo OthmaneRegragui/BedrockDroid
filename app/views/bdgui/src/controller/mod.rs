@@ -589,31 +589,27 @@ impl BedrockGui {
         );
     }
 
-    /// Copy a curated guest folder between the running Android guest and this PC.
-    pub(crate) fn start_files(
-        &mut self,
-        folder: emulator_android::GuestFolder,
-        direction: emulator_android::TransferDirection,
-    ) {
+    /// Sync the staged PC folder into the guest and open it in Android.
+    pub(crate) fn start_open_in_android(&mut self, folder: emulator_android::GuestFolder) {
         let Some(serial) = self.run_serial.clone() else {
-            self.push_log("Start Android before copying guest files.");
+            self.push_log("Start Android before opening a shared folder.");
             return;
         };
         self.start_job(
-            &format!("{} {}", direction.label(), folder.label()),
-            Job::Files {
-                folder,
-                serial,
-                direction,
-            },
+            &format!("Open {} in Android", folder.label()),
+            Job::OpenInAndroid { folder, serial },
         );
     }
 
-    /// Open a staged guest folder in the desktop file manager.
-    pub(crate) fn start_open_folder(&mut self, folder: emulator_android::GuestFolder) {
+    /// Sync the guest folder into the staged PC folder and open it on the PC.
+    pub(crate) fn start_open_on_pc(&mut self, folder: emulator_android::GuestFolder) {
+        let Some(serial) = self.run_serial.clone() else {
+            self.push_log("Start Android before opening a shared folder.");
+            return;
+        };
         self.start_job(
-            &format!("Open {} folder", folder.label()),
-            Job::OpenFolder { folder },
+            &format!("Open {} on PC", folder.label()),
+            Job::OpenOnPc { folder, serial },
         );
     }
 

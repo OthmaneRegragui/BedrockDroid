@@ -35,7 +35,8 @@ pub use gaming::{
     release_pointer_capture, set_fullscreen, set_gaming_mode,
 };
 pub use guest_files::{
-    FileTransferReport, GuestFolder, TransferDirection, open_host_dir, transfer_files,
+    FileTransferReport, GuestFolder, TransferDirection, open_host_dir, sync_and_open_in_android,
+    sync_and_open_on_pc, transfer_files,
 };
 pub use launch::{
     EmulatorExit, EmulatorRunPaths, LaunchOptions, RunningEmulator, guest_vsync_hz, host_vsync_hz,

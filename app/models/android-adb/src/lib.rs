@@ -466,6 +466,52 @@ impl Adb {
         Ok(())
     }
 
+    /// Open a shared-storage folder in the guest's file manager.
+    ///
+    /// Different Android builds register different folder intents, so several
+    /// are tried in order and the first one the device accepts wins.
+    pub async fn open_shared_folder(&self, serial: &str, path: &str) -> Result<String, AdbError> {
+        validate_serial(serial)?;
+        validate_shared_remote_path(path)?;
+        let document_id = external_storage_document_id(path);
+        let uris = [
+            format!("file://{path}"),
+            format!("content://com.android.externalstorage.documents/tree/{document_id}"),
+            format!("content://com.android.externalstorage.documents/document/{document_id}"),
+        ];
+        let types = [
+            "resource/folder",
+            "vnd.android.document/tree",
+            "vnd.android.document/directory",
+        ];
+        let mut last_error = None;
+        for (uri, mime) in uris.iter().zip(types) {
+            let args = [
+                "shell",
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                uri.as_str(),
+                "-t",
+                mime,
+            ];
+            match self.shell(serial, &args).await {
+                Ok(output) if !am_start_failed(&output) => return Ok(output),
+                Ok(output) => last_error = Some(output.trim().to_owned()),
+                Err(error) => last_error = Some(error.to_string()),
+            }
+        }
+        Err(AdbError::Command {
+            command: format!("adb -s {serial} shell am start <folder>"),
+            details: format!(
+                "no guest file manager opened `{path}`: {}",
+                last_error.unwrap_or_else(|| "no intent was accepted".to_owned())
+            ),
+        })
+    }
+
     /// Disable a set of packages for the current user and reclaim their memory.
     ///
     /// Returns the packages whose state actually changed and any non-fatal
@@ -1219,6 +1265,29 @@ fn parse_task_id_from_dumpsys(output: &str, package: &str) -> Option<u32> {
     None
 }
 
+/// Build the `DocumentsProvider` document ID for a path in shared storage.
+fn external_storage_document_id(path: &str) -> String {
+    let relative = path
+        .strip_prefix("/sdcard/")
+        .or_else(|| path.strip_prefix("/storage/emulated/0/"))
+        .unwrap_or_default();
+    let encoded = relative
+        .replace('%', "%25")
+        .replace(':', "%3A")
+        .replace('/', "%2F");
+    format!("primary%3A{encoded}")
+}
+
+/// `am start` can exit successfully while reporting that nothing handled the
+/// intent, so check its output as well as the exit status.
+fn am_start_failed(output: &str) -> bool {
+    let first = output.trim_start();
+    first.starts_with("Error")
+        || first.contains("Error type")
+        || first.contains("Activity not started")
+        || first.contains("No component found")
+}
+
 /// Reject paths that would escape Android shared storage or that ADB cannot
 /// safely forward as one argument.
 fn validate_shared_remote_path(remote: &str) -> Result<(), AdbError> {
@@ -1594,6 +1663,24 @@ mod tests {
             b"public key"
         );
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn encodes_external_storage_document_ids() {
+        assert_eq!(
+            external_storage_document_id("/sdcard/Download"),
+            "primary%3ADownload"
+        );
+        assert_eq!(
+            external_storage_document_id(
+                "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files"
+            ),
+            "primary%3AAndroid%2Fdata%2Fcom.mojang.minecraftpe%2Ffiles"
+        );
+        assert!(am_start_failed("Error type 3: Activity not started"));
+        assert!(!am_start_failed(
+            "Starting: Intent { act=android.intent.action.VIEW }"
+        ));
     }
 
     #[test]

@@ -495,7 +495,42 @@ async fn emulator_files(home: &Home, action: FilesCommand) -> Result<()> {
             emulator_android::open_host_dir(home, folder.into())?;
             Ok(())
         }
+        FilesCommand::OpenAndroid {
+            folder,
+            serial,
+            json,
+        } => {
+            let folder = GuestFolder::from(folder);
+            let adb = emulator_android::isolated_adb(home)?;
+            let report =
+                emulator_android::sync_and_open_in_android(home, &adb, &serial, folder).await?;
+            print_transfer_report(&report, json)?;
+            Ok(())
+        }
+        FilesCommand::OpenPc {
+            folder,
+            serial,
+            json,
+        } => {
+            let folder = GuestFolder::from(folder);
+            let adb = emulator_android::isolated_adb(home)?;
+            let report = emulator_android::sync_and_open_on_pc(home, &adb, &serial, folder).await?;
+            print_transfer_report(&report, json)?;
+            Ok(())
+        }
     }
+}
+
+fn print_transfer_report(report: &emulator_android::FileTransferReport, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+    } else {
+        println!("{}", report.summary());
+        if let Some(error) = &report.viewer_error {
+            eprintln!("warning: no guest file manager opened the folder: {error}");
+        }
+    }
+    Ok(())
 }
 
 async fn copy_folder(

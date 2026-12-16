@@ -7,7 +7,7 @@ use bd_home::Home;
 use eframe::egui;
 use emulator_android::{
     AvdSpec, AvdSummary, AvdUsage, GamingHotkey, GpuMode, GuestFolder, GuestMemory, HotkeyWatcher,
-    ScrcpyQuality, TransferDirection,
+    ScrcpyQuality,
 };
 use provision::android::{AndroidImage, AndroidTag};
 use serde::{Deserialize, Serialize};
@@ -408,15 +408,15 @@ pub(crate) enum Job {
         serial: String,
         enabled: bool,
     },
-    /// Copy a curated guest folder between the Android guest and this PC.
-    Files {
+    /// Sync the staged PC folder into the guest and open it in Android.
+    OpenInAndroid {
         folder: GuestFolder,
         serial: String,
-        direction: TransferDirection,
     },
-    /// Open a staged guest folder in the desktop file manager.
-    OpenFolder {
+    /// Sync the guest folder into the staged PC folder and open it on the PC.
+    OpenOnPc {
         folder: GuestFolder,
+        serial: String,
     },
 }
 

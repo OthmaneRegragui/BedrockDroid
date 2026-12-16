@@ -206,31 +206,39 @@ guest panel to the monitor aspect ratio so the game fills the screen.
 
 ### Access Android files from the PC
 
-The Play page has a **PC file access** panel with **From Android**, **To
-Android**, and **Open on PC** buttons for two curated folders: **Downloads**
-(Android's shared `/sdcard/Download`) and **Minecraft** (the app's external
-files, including worlds and resource packs). Copying uses the project-local ADB
-and stages files under `<home>/shared/downloads` and `<home>/shared/minecraft`;
-the guest paths are restricted to shared Android storage. The same operations
-are available from the CLI while the guest is running:
+The Play page has a **PC file access** panel with two buttons for each curated
+folder: **Open in Android** syncs the staged PC files into the guest and opens
+that folder in Android's file manager; **Open on PC** syncs the guest files into
+the staged folder and opens it in the PC's file manager. The folders are
+**Downloads** (Android's shared `/sdcard/Download`) and **Minecraft** (the app's
+external files, including worlds and resource packs). Both sides therefore see
+the same files after either button is used. Transfers use the project-local ADB
+and stage under `<home>/shared/downloads` and `<home>/shared/minecraft`; guest
+paths are restricted to shared Android storage. The CLI exposes the same actions:
 
 ```bash
 # Inspect the host and guest paths for a folder
 $B emulator files info downloads
 $B emulator files info minecraft
 
-# Copy a folder from the guest to this PC, or the other way around
+# Sync in either direction without opening a file manager
 $B emulator files pull minecraft --serial emulator-5554
 $B emulator files push downloads --serial emulator-5554
 
-# Open a staged folder in the desktop file manager
+# Sync, then open on either side
+$B emulator files open-android downloads --serial emulator-5554
+$B emulator files open-pc minecraft --serial emulator-5554
+
+# Open a staged folder in the desktop file manager without syncing
 $B emulator files open minecraft
 ```
 
 This is a deliberate copy/sync, not a live mount: the Android Emulator image
 does not expose a shared-folder mount, so ADB transfers keep the guest and the
-host isolated except for these two folders. Pull/Push need a running emulator;
-**Open on PC** works at any time to browse whatever has already been staged.
+host isolated except for these two folders. Every syncing command needs a
+running emulator. **Open in Android** tries several folder-view intents so it
+works across Android file-manager builds; if the image has no file manager the
+transfer still completes and the log reports the missing viewer.
 
 To read a license without installing anything, use the matching
 `--print-license` flag, for example:
@@ -271,8 +279,8 @@ bdctl [--home DIR] [--log-format pretty|json] <command>
                                     Official Google system images
   emulator plan|install|status|avd|run|play|restore-apps
                                     Android Emulator and project AVDs
-  emulator files info|pull|push|open
-                                    Copy Download/Minecraft folders with the PC
+  emulator files info|pull|push|open|open-android|open-pc
+                                    Sync and open Download/Minecraft folders
 ```
 
 Use `--json` on read-only commands for machine-readable output. Logs go to
