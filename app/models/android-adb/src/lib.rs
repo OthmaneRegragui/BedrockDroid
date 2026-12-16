@@ -8,6 +8,7 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
@@ -16,6 +17,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const SHELL_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// A folder can contain Minecraft worlds and resource packs, so transfers get
+/// much longer than a device query before being declared stuck.
+const FILE_COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Environment isolation applied to every ADB invocation.
 ///
@@ -42,6 +46,17 @@ impl AdbIsolation {
             ));
         }
         Ok(())
+    }
+
+    /// Mirror the ADB key pair into `ANDROID_USER_HOME`.
+    ///
+    /// ADB writes `adbkey`/`adbkey.pub` under `HOME/.android`, but the official
+    /// Android Emulator reads the host key from
+    /// `ANDROID_USER_HOME/.android/adbkey.pub`. Keeping the two directories
+    /// separate for other state is intentional; without this mirror the guest
+    /// reports `unauthorized` and no device-targeted command works.
+    pub fn ensure_key_mirror(&self) -> Result<(), AdbError> {
+        mirror_adb_keys(&self.home, &self.user_home)
     }
 
     fn env_pairs(&self) -> Vec<(&'static str, OsString)> {
@@ -400,6 +415,54 @@ impl Adb {
             self.put_setting(serial, "system", &format!("volume_{stream}"), "15")
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Tighten the guest for a low-memory Play session.
+    ///
+    /// No background process stays cached while the game is in front, the
+    /// cached-app freezer is requested on images that support it (Android 11+;
+    /// Android 10 accepts and ignores the setting), and rebuildable app caches
+    /// and background processes are dropped before the game starts. Foreground
+    /// apps and services, including the Play Store, are unaffected. Guest RAM
+    /// and vCPU sizing are handled by the emulator launch profile.
+    pub async fn tune_low_memory(&self, serial: &str) -> Result<(), AdbError> {
+        self.put_setting(serial, "global", "background_process_limit", "0")
+            .await?;
+        self.put_setting(serial, "global", "cached_apps_freezer", "enabled")
+            .await?;
+        self.shell(serial, &["pm", "trim-caches", "256M"]).await?;
+        self.shell(serial, &["am", "kill-all"]).await?;
+        Ok(())
+    }
+
+    /// Copy a guest file or directory to a host path.
+    ///
+    /// Both paths are passed as separate argv values; no shell is involved on
+    /// the host side. The remote path must be absolute and within shared
+    /// Android storage so a caller cannot use ADB as a general root file tool.
+    pub async fn pull(&self, serial: &str, remote: &str, local: &str) -> Result<String, AdbError> {
+        validate_serial(serial)?;
+        validate_shared_remote_path(remote)?;
+        validate_transfer_path(local)?;
+        self.run(&["-s", serial, "pull", remote, local], FILE_COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Copy a host file or directory into guest shared storage.
+    pub async fn push(&self, serial: &str, local: &str, remote: &str) -> Result<String, AdbError> {
+        validate_serial(serial)?;
+        validate_transfer_path(local)?;
+        validate_shared_remote_path(remote)?;
+        self.run(&["-s", serial, "push", local, remote], FILE_COMMAND_TIMEOUT)
+            .await
+    }
+
+    /// Create a directory in guest shared storage.
+    pub async fn make_shared_dir(&self, serial: &str, remote: &str) -> Result<(), AdbError> {
+        validate_serial(serial)?;
+        validate_shared_remote_path(remote)?;
+        self.shell(serial, &["mkdir", "-p", remote]).await?;
         Ok(())
     }
 
@@ -960,6 +1023,12 @@ impl Adb {
         // Once the serial is in `device` state, listing devices on every tick
         // is redundant: a targeted property read is enough until boot ends.
         let mut device_ready = false;
+        // The emulator briefly reports `unauthorized` or `offline` while its
+        // adb daemon starts and injects the host key. Allow a grace period so a
+        // fast readiness check does not fail a boot that would settle itself.
+        let mut not_ready_since: Option<Instant> = None;
+        let mut last_state = String::new();
+        let state_grace = Duration::from_secs(30);
         loop {
             if !device_ready {
                 let device = self
@@ -969,12 +1038,20 @@ impl Adb {
                     .find(|device| device.serial == serial);
                 match device {
                     Some(device) if device.state != "device" => {
-                        return Err(AdbError::DeviceNotReady {
-                            serial: serial.to_owned(),
-                            state: device.state,
-                        });
+                        last_state = device.state;
+                        let since = *not_ready_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= state_grace || Instant::now() >= deadline {
+                            return Err(AdbError::DeviceNotReady {
+                                serial: serial.to_owned(),
+                                state: last_state,
+                            });
+                        }
                     }
-                    Some(_) => device_ready = true,
+                    Some(_) => {
+                        device_ready = true;
+                        not_ready_since = None;
+                        last_state.clear();
+                    }
                     None => {}
                 }
             }
@@ -1023,6 +1100,7 @@ impl Adb {
             .kill_on_drop(true);
         if let Some(isolation) = &self.isolation {
             isolation.validate()?;
+            isolation.ensure_key_mirror()?;
             command.envs(isolation.env_pairs());
             for name in [
                 "ANDROID_HOME",
@@ -1139,6 +1217,76 @@ fn parse_task_id_from_dumpsys(output: &str, package: &str) -> Option<u32> {
         }
     }
     None
+}
+
+/// Reject paths that would escape Android shared storage or that ADB cannot
+/// safely forward as one argument.
+fn validate_shared_remote_path(remote: &str) -> Result<(), AdbError> {
+    let cleaned =
+        remote.strip_suffix("/.").map_or(
+            remote,
+            |prefix| if prefix.is_empty() { "/" } else { prefix },
+        );
+    let valid = cleaned.starts_with("/sdcard/")
+        || cleaned.starts_with("/storage/emulated/0/")
+        || matches!(cleaned, "/sdcard" | "/storage/emulated/0");
+    if !valid || cleaned.contains('\0') || cleaned.split('/').any(|part| part == "..") {
+        return Err(AdbError::Command {
+            command: "adb -s <serial> shell/push/pull".to_owned(),
+            details: format!("refusing to use `{remote}` outside Android shared storage"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_transfer_path(path: &str) -> Result<(), AdbError> {
+    let cleaned = path
+        .strip_suffix("/.")
+        .map_or(path, |prefix| if prefix.is_empty() { "/" } else { prefix });
+    if cleaned.is_empty() || cleaned.contains('\0') {
+        return Err(AdbError::Command {
+            command: "adb -s <serial> push/pull".to_owned(),
+            details: "empty or invalid transfer path".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Mirror ADB's key pair from the private `HOME` into the Android user home.
+/// See [`AdbIsolation::ensure_key_mirror`].
+pub fn mirror_adb_keys(home: &Path, user_home: &Path) -> Result<(), AdbError> {
+    let source = home.join(".android");
+    let destination = user_home.join(".android");
+    for name in ["adbkey", "adbkey.pub"] {
+        let from = source.join(name);
+        let Ok(contents) = fs::read(&from) else {
+            continue;
+        };
+        fs::create_dir_all(&destination).map_err(|source| {
+            AdbError::Isolation(format!(
+                "could not create {}: {source}",
+                destination.display()
+            ))
+        })?;
+        let to = destination.join(name);
+        if fs::read(&to).ok().as_deref() != Some(contents.as_slice()) {
+            fs::write(&to, &contents).map_err(|source| {
+                AdbError::Isolation(format!("could not write {}: {source}", to.display()))
+            })?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if name == "adbkey" { 0o600 } else { 0o644 };
+            fs::set_permissions(&to, fs::Permissions::from_mode(mode)).map_err(|source| {
+                AdbError::Isolation(format!(
+                    "could not set permissions on {}: {source}",
+                    to.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_serial(serial: &str) -> Result<(), AdbError> {
@@ -1425,6 +1573,42 @@ mod tests {
         // A package name that is only a prefix of another package must not
         // match.
         assert_eq!(parse_task_id_from_dumpsys(output, "com.mojang"), None);
+    }
+
+    #[test]
+    fn mirrors_adb_keys_into_the_android_user_home() {
+        let root = std::env::temp_dir().join(format!("bd-key-mirror-{}", std::process::id()));
+        let home = root.join("home");
+        let user_home = root.join("user");
+        fs::create_dir_all(home.join(".android")).expect("home .android");
+        fs::write(home.join(".android").join("adbkey"), b"private key").expect("key");
+        fs::write(home.join(".android").join("adbkey.pub"), b"public key").expect("pubkey");
+        mirror_adb_keys(&home, &user_home).expect("first mirror");
+        mirror_adb_keys(&home, &user_home).expect("idempotent mirror");
+        assert_eq!(
+            fs::read(user_home.join(".android").join("adbkey")).expect("mirrored key"),
+            b"private key"
+        );
+        assert_eq!(
+            fs::read(user_home.join(".android").join("adbkey.pub")).expect("mirrored pubkey"),
+            b"public key"
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn restricts_file_transfers_to_shared_android_storage() {
+        assert!(validate_shared_remote_path("/sdcard/Download").is_ok());
+        assert!(validate_shared_remote_path("/sdcard/Download/.").is_ok());
+        assert!(
+            validate_shared_remote_path(
+                "/storage/emulated/0/Android/data/com.mojang.minecraftpe/files"
+            )
+            .is_ok()
+        );
+        assert!(validate_shared_remote_path("/data/data/com.mojang.minecraftpe").is_err());
+        assert!(validate_shared_remote_path("/sdcard/../data").is_err());
+        assert!(validate_shared_remote_path("relative/path").is_err());
     }
 
     #[test]

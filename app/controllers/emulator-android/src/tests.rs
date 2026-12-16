@@ -242,6 +242,29 @@ fn windowed_launches_do_not_forward_display_args() {
 }
 
 #[test]
+fn compact_profile_reaches_the_emulator_argv() {
+    let mut options = launch_options(true);
+    options.memory_mib = Some(1536);
+    options.cpus = Some(2);
+    let args = build_launch_args(&options, 5554, GpuMode::Host);
+    let memory = args
+        .iter()
+        .position(|arg| arg == "-memory")
+        .expect("-memory flag");
+    assert_eq!(args.get(memory + 1).map(String::as_str), Some("1536"));
+    let cores = args
+        .iter()
+        .position(|arg| arg == "-cores")
+        .expect("-cores flag");
+    assert_eq!(args.get(cores + 1).map(String::as_str), Some("2"));
+    // -qemu must stay last: everything after it is forwarded to QEMU.
+    assert_eq!(
+        args.iter().rposition(|arg| arg == "-qemu"),
+        Some(args.len() - 3)
+    );
+}
+
+#[test]
 fn guest_vsync_follows_fast_host_monitors() {
     // 60 Hz and unknown readings keep the emulator default.
     assert_eq!(guest_vsync_hz(59.94), None);
@@ -583,6 +606,24 @@ fn play_cleanup_lists_are_consistent() {
 
     // The home screen must remain installed and enabled for windowed launches.
     assert!(PLAY_KEEP_PACKAGES.contains(&"com.mojang.minecraftpe"));
+    // Store and Microsoft sign-in dependencies must not be frozen.
+    for package in [
+        "com.google.android.webview",
+        "com.android.webview",
+        "com.google.android.packageinstaller",
+        "com.android.packageinstaller",
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller",
+    ] {
+        assert!(
+            PLAY_KEEP_PACKAGES.contains(&package),
+            "{package} should stay enabled"
+        );
+        assert!(
+            !PLAY_FREEZE_PACKAGES.contains(&package),
+            "{package} must not be frozen"
+        );
+    }
     for package in PLAY_STOP_LAUNCHERS {
         assert!(
             !PLAY_UNINSTALL_PACKAGES.contains(package),

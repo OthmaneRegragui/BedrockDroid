@@ -7,6 +7,7 @@ use super::widgets::{
 };
 use crate::model::{BedrockGui, LaunchTarget, Page, RunPhase};
 use eframe::egui;
+use emulator_android::{GuestFolder, MachineProfile, TransferDirection};
 
 /// A small monospace log line plus row spacing. Used by `show_rows` so only
 /// the visible slice of the (up to 400-line) log is laid out each frame.
@@ -231,6 +232,12 @@ impl BedrockGui {
         } else {
             self.selected_avd.clone()
         };
+        let memory_hint = self.selected_summary().map(|avd| {
+            self.settings
+                .guest_memory
+                .resolve(MachineProfile::detect(avd))
+                .describe(self.settings.guest_memory)
+        });
 
         card(ui, |ui| {
             ui.label(
@@ -410,6 +417,10 @@ impl BedrockGui {
                     .small()
                     .color(MUTED),
                 );
+                if let Some(hint) = &memory_hint {
+                    ui.label(egui::RichText::new(hint).small().color(MUTED))
+                        .on_hover_text(self.settings.guest_memory.description());
+                }
                 let integration = if self.settings.use_scrcpy {
                     match self.status.scrcpy_major {
                         Some(3..) => "Play display: scrcpy UHID (mouse, keyboard, gamepad)",
@@ -432,6 +443,45 @@ impl BedrockGui {
                     "Ready."
                 };
                 ui.label(egui::RichText::new(reason).small().color(MUTED));
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.label(egui::RichText::new("PC FILE ACCESS").size(9.0).color(MUTED));
+            ui.label(
+                egui::RichText::new(
+                    "Copy Android's Downloads or Minecraft folder between this PC and the guest. Staged files live under <home>/shared.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            let copy_ready = self.run_serial.is_some() && self.busy.is_none();
+            for folder in GuestFolder::ALL {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(folder.label()).small().strong());
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(copy_ready, egui::Button::new("From Android").small())
+                        .on_hover_text(folder.description())
+                        .clicked()
+                    {
+                        self.start_files(folder, TransferDirection::Pull);
+                    }
+                    if ui
+                        .add_enabled(copy_ready, egui::Button::new("To Android").small())
+                        .on_hover_text(folder.description())
+                        .clicked()
+                    {
+                        self.start_files(folder, TransferDirection::Push);
+                    }
+                    if ui
+                        .add_enabled(self.busy.is_none(), egui::Button::new("Open on PC").small())
+                        .on_hover_text("Open the staged folder in the file manager")
+                        .clicked()
+                    {
+                        self.start_open_folder(folder);
+                    }
+                });
             }
         });
         if let Some(target) = launch_target {

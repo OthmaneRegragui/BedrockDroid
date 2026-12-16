@@ -4,7 +4,7 @@ use super::theme::{DANGER, MUTED, OK, TEXT, WARNING, card, section_heading};
 use super::widgets::{badge, component_row, primary_button};
 use crate::model::{BedrockGui, Component};
 use eframe::egui;
-use emulator_android::{GpuMode, ScrcpyQuality};
+use emulator_android::{GpuMode, GuestMemory, ScrcpyQuality};
 use provision::android::AndroidImage;
 
 impl BedrockGui {
@@ -125,9 +125,11 @@ impl BedrockGui {
         let mut fullscreen_changed = false;
         let mut input_changed = false;
         let mut quality_changed = false;
+        let mut memory_changed = false;
         let mut commit = false;
         let selected_gpu = self.settings.gpu;
         let selected_quality = self.settings.scrcpy_quality;
+        let selected_memory = self.settings.guest_memory;
 
         card(ui, |ui| {
             section_heading(
@@ -175,6 +177,26 @@ impl BedrockGui {
                     ui.end_row();
 
                     ui.label("Guest RAM");
+                    egui::ComboBox::from_id_salt("launcher-guest-memory")
+                        .width(320.0)
+                        .selected_text(selected_memory.label())
+                        .show_ui(ui, |ui| {
+                            for memory in GuestMemory::ALL {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.settings.guest_memory,
+                                        memory,
+                                        memory.label(),
+                                    )
+                                    .changed()
+                                {
+                                    memory_changed = true;
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Guest cleanup");
                     input_changed |= ui
                         .checkbox(
                             &mut self.settings.freeze_apps,
@@ -220,6 +242,20 @@ impl BedrockGui {
             );
             ui.add_space(4.0);
             ui.label(
+                egui::RichText::new(
+                    "Guest RAM sets the emulator's -memory and -cores for Play without changing the installation. Auto keeps about 2.5 GiB outside the guest: a 4 GiB PC gets 1536 MiB and two vCPUs, a 6 GiB PC gets 3584 MiB, and larger hosts stop at 4096 MiB and four vCPUs. Compact always uses 1536 MiB / two vCPUs with a zero background-process cache, the cached-app freezer, and aggressive cache trimming. Full keeps the AVD's configured resources. `bdctl emulator run` always uses the AVD configuration instead.",
+                )
+                .small()
+                .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(self.settings.guest_memory.description())
+                    .small()
+                    .color(MUTED),
+            );
+            ui.add_space(4.0);
+            ui.label(
                 egui::RichText::new(self.settings.scrcpy_quality.description())
                     .small()
                     .color(MUTED),
@@ -262,7 +298,13 @@ impl BedrockGui {
             }
         });
 
-        if gpu_changed || fullscreen_changed || input_changed || quality_changed || commit {
+        if gpu_changed
+            || fullscreen_changed
+            || input_changed
+            || quality_changed
+            || memory_changed
+            || commit
+        {
             self.save_settings();
         }
     }

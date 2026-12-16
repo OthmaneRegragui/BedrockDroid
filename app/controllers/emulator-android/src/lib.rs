@@ -10,6 +10,7 @@ mod environment;
 mod error;
 mod fs;
 mod gaming;
+mod guest_files;
 mod launch;
 mod play;
 mod resolution;
@@ -33,14 +34,17 @@ pub use gaming::{
     FullscreenWatcher, GamingHotkey, GamingModeState, HotkeyWatcher, capture_pointer,
     release_pointer_capture, set_fullscreen, set_gaming_mode,
 };
+pub use guest_files::{
+    FileTransferReport, GuestFolder, TransferDirection, open_host_dir, transfer_files,
+};
 pub use launch::{
     EmulatorExit, EmulatorRunPaths, LaunchOptions, RunningEmulator, guest_vsync_hz, host_vsync_hz,
     isolated_adb, start, terminate_process,
 };
 pub use play::{
-    MachineProfile, PLAY_FREEZE_PACKAGES, PLAY_KEEP_PACKAGES, PLAY_STOP_LAUNCHERS,
-    PLAY_UNINSTALL_PACKAGES, PlayEvent, PlayMode, PlayOptions, PlayReport, RestoreReport,
-    SCRCPY_PINNED_MAJOR, SCRCPY_PINNED_RELEASE, ScrcpyInstallation, ScrcpyQuality,
+    GuestMemory, GuestMemoryPlan, MachineProfile, PLAY_FREEZE_PACKAGES, PLAY_KEEP_PACKAGES,
+    PLAY_STOP_LAUNCHERS, PLAY_UNINSTALL_PACKAGES, PlayEvent, PlayMode, PlayOptions, PlayReport,
+    RestoreReport, SCRCPY_PINNED_MAJOR, SCRCPY_PINNED_RELEASE, ScrcpyInstallation, ScrcpyQuality,
     build_scrcpy_args, ensure_launch_packages, find_scrcpy, find_scrcpy_in, parse_scrcpy_version,
     play, restore_play_apps, scrcpy_install_hint,
 };

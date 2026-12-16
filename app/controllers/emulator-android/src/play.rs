@@ -260,22 +260,227 @@ impl MachineProfile {
             mib => format!("{:.1} GiB host RAM", f64::from(mib) / 1024.0),
         };
         format!(
-            "{} host CPUs, {memory}, {} AVD vCPUs",
+            "{} host CPUs, {memory}, {} guest vCPUs",
             self.host_cpus, self.avd_cpus
         )
     }
 }
 
+/// Guest RAM and vCPU profiles for Play.
+///
+/// The emulator's `-memory` and `-cores` flags override the AVD configuration
+/// for one session without rewriting it, so the same installation can still be
+/// opened with its configured resources through `bdctl emulator run` or the
+/// emulator window. `Auto` is the default because a 4 GiB host cannot give
+/// Android the 8 GiB an AVD may have been configured with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestMemory {
+    /// Size the guest from the host's CPU count and RAM, capped at 4 GiB and
+    /// four vCPUs. Unknown host memory keeps the AVD value.
+    #[default]
+    Auto,
+    /// Smallest playable guest for a 4 GiB host.
+    Compact,
+    /// More room for Play Store downloads and Google Play services; intended
+    /// for 6-8 GiB hosts.
+    Balanced,
+    /// Keep the AVD's configured RAM and vCPUs.
+    Full,
+}
+
+impl GuestMemory {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Compact, Self::Balanced, Self::Full];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (fit this PC)",
+            Self::Compact => "Compact (1.5 GiB, 2 vCPU)",
+            Self::Balanced => "Balanced (3 GiB, 4 vCPU)",
+            Self::Full => "Full (AVD configuration)",
+        }
+    }
+
+    /// Short profile name for one-line status text.
+    #[must_use]
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Compact => "compact",
+            Self::Balanced => "balanced",
+            Self::Full => "full",
+        }
+    }
+
+    #[must_use]
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Auto => {
+                "Reads total host RAM and logical CPUs, keeps about 2.5 GiB outside the guest for the desktop, scrcpy, and QEMU, and never gives Play more than 4 GiB or four vCPUs. A 4 GiB host gets the compact guest; larger hosts keep their AVD's smaller settings."
+            }
+            Self::Compact => {
+                "1.5 GiB and two vCPUs with a zero background-process cache, the cached-app freezer, and aggressive cache trimming. Intended for a 4 GiB host; the Play Store and Google Play services still run."
+            }
+            Self::Balanced => {
+                "3 GiB and four vCPUs for 6-8 GiB hosts. Leaves more memory for Play Store downloads and Google Play services while still keeping the host responsive."
+            }
+            Self::Full => {
+                "Passes no memory override, so the AVD keeps its configured RAM and vCPUs. Use this on a large host or when the installation was already sized for the machine."
+            }
+        }
+    }
+
+    /// Resolve this profile against the host and one AVD.
+    #[must_use]
+    pub fn resolve(self, profile: MachineProfile) -> GuestMemoryPlan {
+        let avd_memory_mib = if profile.avd_memory_mib == 0 {
+            crate::DEFAULT_MEMORY_MIB
+        } else {
+            profile.avd_memory_mib
+        };
+        let avd_cpus = profile.avd_cpus.max(1);
+        let (memory_mib, cpus, effective_memory_mib, effective_cpus) = match self {
+            Self::Full => (None, None, avd_memory_mib, avd_cpus),
+            Self::Compact => {
+                let memory = COMPACT_MEMORY_MIB.min(avd_memory_mib);
+                let cpus = u32::from(COMPACT_CPUS).min(avd_cpus);
+                (Some(memory), Some(cpus), memory, cpus)
+            }
+            Self::Balanced => {
+                let memory = BALANCED_MEMORY_MIB.min(avd_memory_mib);
+                let cpus = u32::from(BALANCED_CPUS).min(avd_cpus);
+                (Some(memory), Some(cpus), memory, cpus)
+            }
+            Self::Auto => {
+                let cpus = auto_cpus(profile.host_cpus, avd_cpus);
+                let memory = if profile.host_memory_mib == 0 {
+                    // Never guess on a platform without host memory data.
+                    avd_memory_mib
+                } else {
+                    profile
+                        .host_memory_mib
+                        .saturating_sub(AUTO_HOST_RESERVE_MIB)
+                        .clamp(COMPACT_MEMORY_MIB, AUTO_MAX_MEMORY_MIB)
+                        .min(avd_memory_mib)
+                };
+                (Some(memory), Some(cpus), memory, cpus)
+            }
+        };
+        // Guest tuning changes framework behavior, so tie it to a constrained
+        // host rather than to a small AVD on a large machine. An explicit
+        // Compact choice always enables it, and an unknown host never guesses.
+        let low_memory = match self {
+            Self::Compact => true,
+            Self::Auto => {
+                profile.host_memory_mib > 0 && profile.host_memory_mib < LOW_MEMORY_HOST_MIB
+            }
+            Self::Balanced | Self::Full => false,
+        };
+        GuestMemoryPlan {
+            memory_mib,
+            cpus: cpus.map(|cpus| u8::try_from(cpus).unwrap_or(u8::MAX)),
+            effective_memory_mib,
+            effective_cpus: u8::try_from(effective_cpus).unwrap_or(u8::MAX),
+            low_memory,
+        }
+    }
+}
+
+/// The concrete emulator arguments and guest tuning produced by
+/// [`GuestMemory::resolve`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GuestMemoryPlan {
+    /// `-memory` value; `None` keeps the AVD configuration.
+    pub memory_mib: Option<u32>,
+    /// `-cores` value; `None` keeps the AVD configuration.
+    pub cpus: Option<u8>,
+    /// RAM the guest will actually have, for logs and tuning decisions.
+    pub effective_memory_mib: u32,
+    /// vCPUs the guest will actually have.
+    pub effective_cpus: u8,
+    /// Apply aggressive guest memory tuning (cached processes, freezer,
+    /// rebuildable caches) for this session.
+    pub low_memory: bool,
+}
+
+impl GuestMemoryPlan {
+    /// One-line summary for the Play log.
+    #[must_use]
+    pub fn describe(self, profile: GuestMemory) -> String {
+        if self.effective_memory_mib == 0 {
+            return format!("{} profile (AVD configuration)", profile.short_label());
+        }
+        format!(
+            "{} MiB guest RAM and {} vCPU ({}{})",
+            self.effective_memory_mib,
+            self.effective_cpus,
+            profile.short_label(),
+            if self.low_memory {
+                ", low-memory tuning"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// Smallest guest Play will run on a 4 GiB host.
+const COMPACT_MEMORY_MIB: u32 = 1536;
+const COMPACT_CPUS: u8 = 2;
+
+/// More comfortable guest for 6-8 GiB hosts.
+const BALANCED_MEMORY_MIB: u32 = 3072;
+const BALANCED_CPUS: u8 = 4;
+
+/// Auto never gives Play more than this. Minecraft does not need an 8 GiB
+/// guest, and a smaller guest leaves more host page cache for the emulator's
+/// disk images.
+const AUTO_MAX_MEMORY_MIB: u32 = 4096;
+
+/// Host RAM Auto keeps outside the guest for the desktop, scrcpy, QEMU
+/// overhead, and page cache. A 4 GiB host therefore gets 1536 MiB.
+const AUTO_HOST_RESERVE_MIB: u32 = 2560;
+
+/// Guest vCPUs beyond four mostly add host scheduling pressure without helping
+/// Minecraft.
+const AUTO_MAX_CPUS: u8 = 4;
+
+/// Auto turns on aggressive guest memory tuning below this much host memory.
+const LOW_MEMORY_HOST_MIB: u32 = 6 * 1024;
+
+fn auto_cpus(host_cpus: u32, avd_cpus: u32) -> u32 {
+    host_cpus
+        .saturating_sub(BALANCED_RESERVED_HOST_CPUS)
+        .clamp(2, u32::from(AUTO_MAX_CPUS))
+        .min(avd_cpus)
+        .max(1)
+}
+
 /// Packages that must stay enabled for Minecraft, Google sign-in, and the Play
 /// Store to work. Play enables these before freezing anything, so an AVD that
 /// an older build or the user disabled the store on still gets a usable
-/// session. [`PLAY_STOP_LAUNCHERS`] are enabled too and then force-stopped:
-/// their state stays clean for the next emulator-window session.
+/// session. WebView, the package installers, and the permission controller are
+/// dependencies of the store and of Minecraft's Microsoft sign-in flow; they
+/// stay enabled (and are skipped when an image does not ship them).
+/// [`PLAY_STOP_LAUNCHERS`] are enabled too and then force-stopped: their state
+/// stays clean for the next emulator-window session.
 pub const PLAY_KEEP_PACKAGES: &[&str] = &[
     "com.mojang.minecraftpe",
     "com.google.android.gms",
     "com.google.android.gsf",
     "com.android.vending",
+    // Play Store and GMS shared libraries and runtime support.
+    "com.google.android.ext.services",
+    "com.google.android.ext.shared",
+    // WebView renders Play sign-in and Minecraft's Microsoft account pages.
+    "com.google.android.webview",
+    "com.android.webview",
+    // Installing Minecraft and granting its runtime permissions.
+    "com.google.android.packageinstaller",
+    "com.android.packageinstaller",
+    "com.google.android.permissioncontroller",
+    "com.android.permissioncontroller",
 ];
 
 /// Optional user apps removed from the owner user for a Play session.
@@ -448,6 +653,10 @@ pub struct PlayOptions {
     /// scrcpy stream resolution and frame-rate preset. `Auto` resolves
     /// against the host and this AVD when the session starts.
     pub scrcpy_quality: ScrcpyQuality,
+    /// Guest RAM and vCPU profile. `Auto` sizes the VM from the host so a
+    /// 4 GiB machine can still run Minecraft, the Play Store, and Play
+    /// services.
+    pub guest_memory: GuestMemory,
     /// Which frontend owns the display and host input.
     pub mode: PlayMode,
     /// Disable apps that a single-game kiosk session does not need, freeing
@@ -564,8 +773,24 @@ where
     // Auto resolves against this machine before anything uses the preset: the
     // panel cap for a fullscreen launch and the scrcpy argv must agree on the
     // same preset, or the stream would mirror a panel larger than it can encode.
-    let profile = MachineProfile::detect(&summary);
+    let mut profile = MachineProfile::detect(&summary);
+    // Resolve memory first: scrcpy quality Auto should judge headroom from the
+    // guest this session will actually boot, not the AVD's larger config.
+    let memory = options.guest_memory.resolve(profile);
+    profile.avd_memory_mib = memory.effective_memory_mib;
+    profile.avd_cpus = u32::from(memory.effective_cpus);
     let quality = options.scrcpy_quality.resolve(profile);
+    emit(PlayEvent::Note(format!(
+        "Guest memory: {}.",
+        memory.describe(options.guest_memory)
+    )));
+    if memory.low_memory {
+        emit(PlayEvent::Note(
+            "Low-memory tuning: a zero background-process cache, the cached-app freezer, and \
+             aggressive cache trimming are enabled for this session."
+                .to_owned(),
+        ));
+    }
     let resolution = if options.scrcpy_quality == ScrcpyQuality::Auto {
         quality.auto_resolution()
     } else {
@@ -634,7 +859,7 @@ where
     } else {
         "Starting the Android Emulator window".to_owned()
     }));
-    let (mut running, info) = boot_with_fallback(home, options, &adb, &mut emit).await?;
+    let (mut running, info) = boot_with_fallback(home, options, memory, &adb, &mut emit).await?;
 
     emit(PlayEvent::Booted(info.clone()));
     if options.mode == PlayMode::Windowed
@@ -649,6 +874,13 @@ where
     if let Err(error) = adb.tune_interactive(&serial).await {
         emit(PlayEvent::Warning(format!(
             "could not apply the emulator performance profile: {error}"
+        )));
+    }
+    if memory.low_memory
+        && let Err(error) = adb.tune_low_memory(&serial).await
+    {
+        emit(PlayEvent::Warning(format!(
+            "could not apply the low-memory guest profile: {error}"
         )));
     }
     match boost_host_audio().await {
@@ -911,6 +1143,7 @@ fn scrcpy_path_code(status: &Result<std::process::ExitStatus, std::io::Error>) -
 async fn boot_with_fallback<F>(
     home: &Home,
     options: &PlayOptions,
+    memory: GuestMemoryPlan,
     adb: &Adb,
     emit: &mut F,
 ) -> Result<(RunningEmulator, AndroidDeviceInfo), EmulatorError>
@@ -922,7 +1155,7 @@ where
     } else {
         options.gpu
     };
-    match boot_once(home, options, adb, primary, emit).await {
+    match boot_once(home, options, memory, adb, primary, emit).await {
         Ok(pair) => Ok(pair),
         Err(first) if primary == GpuMode::Swangle => Err(first),
         Err(first) => {
@@ -930,7 +1163,7 @@ where
                 "{} GPU launch failed ({first}); retrying with the software-safe swangle renderer",
                 primary.label()
             )));
-            boot_once(home, options, adb, GpuMode::Swangle, emit).await
+            boot_once(home, options, memory, adb, GpuMode::Swangle, emit).await
         }
     }
 }
@@ -938,6 +1171,7 @@ where
 async fn boot_once<F>(
     home: &Home,
     options: &PlayOptions,
+    memory: GuestMemoryPlan,
     adb: &Adb,
     gpu: GpuMode,
     emit: &mut F,
@@ -949,8 +1183,8 @@ where
         avd: options.avd.clone(),
         headless: options.mode == PlayMode::Scrcpy,
         gpu,
-        memory_mib: None,
-        cpus: None,
+        memory_mib: memory.memory_mib,
+        cpus: memory.cpus,
         port: 0,
         boot_timeout: options.boot_timeout,
         fullscreen: false,
@@ -1370,6 +1604,76 @@ mod tests {
     }
 
     #[test]
+    fn auto_memory_shrinks_a_four_gib_host_to_compact() {
+        assert_eq!(GuestMemory::default(), GuestMemory::Auto);
+        // A 4 GiB host with any AVD: 4096 - 2560 = 1536 MiB and two vCPUs.
+        let four_gib = profile(4, 4096, 6, 8192);
+        let plan = GuestMemory::Auto.resolve(four_gib);
+        assert_eq!(plan.memory_mib, Some(1536));
+        assert_eq!(plan.cpus, Some(2));
+        assert_eq!(plan.effective_memory_mib, 1536);
+        assert_eq!(plan.effective_cpus, 2);
+        assert!(plan.low_memory);
+        assert!(
+            plan.describe(GuestMemory::Auto)
+                .contains("low-memory tuning")
+        );
+    }
+
+    #[test]
+    fn auto_memory_scales_with_the_host_and_caps_at_four_gib() {
+        // 6 GiB host: 6144 - 2560 = 3584 MiB, four vCPUs, no guest tuning.
+        let six_gib = GuestMemory::Auto.resolve(profile(8, 6 * 1024, 6, 8192));
+        assert_eq!(six_gib.memory_mib, Some(3584));
+        assert_eq!(six_gib.cpus, Some(4));
+        assert!(!six_gib.low_memory);
+
+        // A large host still gets at most 4096 MiB for Play.
+        let large = GuestMemory::Auto.resolve(profile(16, 32 * 1024, 6, 8192));
+        assert_eq!(large.memory_mib, Some(4096));
+        assert_eq!(large.cpus, Some(4));
+
+        // Never raise the guest above the AVD's configured memory.
+        let small_avd = GuestMemory::Auto.resolve(profile(16, 32 * 1024, 2, 2048));
+        assert_eq!(small_avd.memory_mib, Some(2048));
+        assert_eq!(small_avd.cpus, Some(2));
+    }
+
+    #[test]
+    fn explicit_memory_profiles_are_capped_by_the_avd() {
+        let avd = profile(16, 32 * 1024, 6, 8192);
+        assert_eq!(
+            GuestMemory::Compact.resolve(avd).memory_mib,
+            Some(COMPACT_MEMORY_MIB)
+        );
+        assert_eq!(
+            GuestMemory::Balanced.resolve(avd).memory_mib,
+            Some(BALANCED_MEMORY_MIB)
+        );
+        let full = GuestMemory::Full.resolve(avd);
+        assert_eq!(full.memory_mib, None);
+        assert_eq!(full.cpus, None);
+        assert_eq!(full.effective_memory_mib, 8192);
+        assert_eq!(full.effective_cpus, 6);
+        assert!(!full.low_memory);
+
+        // A smaller AVD is never inflated by a preset.
+        let small = profile(4, 4096, 1, 1024);
+        let compact = GuestMemory::Compact.resolve(small);
+        assert_eq!(compact.memory_mib, Some(1024));
+        assert_eq!(compact.cpus, Some(1));
+        assert!(compact.low_memory);
+    }
+
+    #[test]
+    fn auto_memory_keeps_the_avd_when_host_memory_is_unknown() {
+        let unknown = GuestMemory::Auto.resolve(profile(8, 0, 6, 2048));
+        assert_eq!(unknown.memory_mib, Some(2048));
+        assert_eq!(unknown.cpus, Some(4));
+        assert!(!unknown.low_memory);
+    }
+
+    #[test]
     fn auto_defaults_and_picks_balanced_with_headroom() {
         assert_eq!(ScrcpyQuality::default(), ScrcpyQuality::Auto);
         // The development host: 16 CPUs, 13.4 GiB, and an 8 GiB / 6 vCPU AVD.
@@ -1449,7 +1753,7 @@ mod tests {
         let text = capable.describe();
         assert!(text.contains("16 host CPUs"));
         assert!(text.contains("13.4 GiB host RAM"));
-        assert!(text.contains("6 AVD vCPUs"));
+        assert!(text.contains("6 guest vCPUs"));
         assert!(
             profile(16, 0, 6, 2048)
                 .describe()

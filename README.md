@@ -46,6 +46,7 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
 | Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
 | Play-time guest cleanup (uninstall heavy apps, disable optional system apps) | Working; `--no-freeze` opts out, `emulator restore-apps` reinstalls and re-enables |
+| Play-time guest memory/CPU profile | Working; `--memory auto` gives a 4 GiB PC 1.5 GiB / 2 vCPU with aggressive guest memory tuning, larger hosts up to 4 GiB / 4 vCPU, `full` keeps the AVD configuration |
 | Play-time color and volume tuning | Working; full-brightness guest, BT.601-limited stream rendered exactly by the pinned SDL2 scrcpy 3.3.4 client, max guest streams, monitor-matched guest vsync, 150% host sink |
 | Tauri UI, display embedding, custom input remapping | Not implemented |
 | Play sign-in, Play certification, Play Integrity | Not implemented or verified |
@@ -146,10 +147,15 @@ $B emulator run --avd bd-api29 --gpu auto
 # Play boots headless, attaches scrcpy for real UHID mouse, keyboard, and
 # gamepad input, and starts the configured app. Guest audio reaches the host
 # through the emulator. `--quality` caps the guest panel used by fullscreen
-# launches: auto (default; detects host CPUs and RAM plus the AVD's vCPUs and
-# picks balanced when there is headroom, otherwise performance), performance
-# 1280x800, balanced/high 1920x1080, ultra 2560x1600.
-$B emulator play --avd bd-api29 --gpu auto --quality auto
+# launches: auto (default; detects host CPUs and RAM plus the resolved guest
+# and picks balanced when there is headroom, otherwise performance),
+# performance 1280x800, balanced/high 1920x1080, ultra 2560x1600.
+# `--memory` sizes the guest for this session only: auto (default), compact,
+# balanced, or full. Auto keeps about 2.5 GiB outside the guest, so a PC with
+# 4 GiB of RAM gets 1536 MiB and two vCPUs with aggressive guest memory
+# tuning; a 6 GiB PC gets 3584 MiB; larger hosts stop at 4096 MiB and four vCPUs.
+# Full keeps the AVD's configured RAM and vCPUs.
+$B emulator play --avd bd-api29 --gpu auto --quality auto --memory auto
 
 # Optional: use the emulator window instead. Keyboard works, but mouse clicks
 # map to touches and no UHID devices reach the guest.
@@ -170,6 +176,16 @@ $B emulator play --avd bd-api29 --windowed --gpu auto --quality auto
 # with --no-freeze, and reinstall/re-enable everything later with:
 $B emulator restore-apps --avd bd-api29
 
+# Low-memory PCs: use --memory auto (the default) or --memory compact, keep the
+# scrcpy quality on auto/performance (a smaller stream spends less guest CPU on
+# software encoding), and leave the emulator otherwise idle. Memory overrides
+# apply to this session only and never rewrite the AVD, so `emulator run` still
+# boots the configured RAM and vCPUs. Measured guest plans: 4 GiB host -> 1536
+# MiB / 2 vCPU + guest memory tuning, 6 GiB host -> 3584 MiB / 4 vCPU, 8 GiB host -> 4096
+# MiB / 4 vCPU. The Play Store, Google Play services, WebView, the package
+# installers, and Minecraft stay enabled in every profile.
+$B emulator play --avd bd-api29 --memory compact
+
 # Headless alternative (auto maps to swangle in headless mode)
 $B emulator run --avd bd-api29 --headless --gpu auto
 
@@ -187,6 +203,34 @@ Home, Recents, and Back are disabled. Android's long-press Back+Recents escape
 still works, and closing the play window ends the session. Settings exposes
 the scrcpy stream quality and a UHID input toggle; fullscreen mode rewrites the
 guest panel to the monitor aspect ratio so the game fills the screen.
+
+### Access Android files from the PC
+
+The Play page has a **PC file access** panel with **From Android**, **To
+Android**, and **Open on PC** buttons for two curated folders: **Downloads**
+(Android's shared `/sdcard/Download`) and **Minecraft** (the app's external
+files, including worlds and resource packs). Copying uses the project-local ADB
+and stages files under `<home>/shared/downloads` and `<home>/shared/minecraft`;
+the guest paths are restricted to shared Android storage. The same operations
+are available from the CLI while the guest is running:
+
+```bash
+# Inspect the host and guest paths for a folder
+$B emulator files info downloads
+$B emulator files info minecraft
+
+# Copy a folder from the guest to this PC, or the other way around
+$B emulator files pull minecraft --serial emulator-5554
+$B emulator files push downloads --serial emulator-5554
+
+# Open a staged folder in the desktop file manager
+$B emulator files open minecraft
+```
+
+This is a deliberate copy/sync, not a live mount: the Android Emulator image
+does not expose a shared-folder mount, so ADB transfers keep the guest and the
+host isolated except for these two folders. Pull/Push need a running emulator;
+**Open on PC** works at any time to browse whatever has already been staged.
 
 To read a license without installing anything, use the matching
 `--print-license` flag, for example:
@@ -225,8 +269,10 @@ bdctl [--home DIR] [--log-format pretty|json] <command>
   image create|list|import         Project-local disk images
   android catalog|install|installed
                                     Official Google system images
-  emulator plan|install|status|avd|run
+  emulator plan|install|status|avd|run|play|restore-apps
                                     Android Emulator and project AVDs
+  emulator files info|pull|push|open
+                                    Copy Download/Minecraft folders with the PC
 ```
 
 Use `--json` on read-only commands for machine-readable output. Logs go to
@@ -262,6 +308,7 @@ All state is contained under `BEDROCKDROID_HOME` (default `./.bedrockdroid`):
 |-- tmp/            Temporary files and emulator crash data
 |-- android-home/   Private HOME state for ADB
 |-- android-user/   Private ANDROID_USER_HOME
+|-- shared/         Staged Downloads/Minecraft files copied with the guest
 |-- run-ui.conf     Saved shell UI configuration
 `-- launcher-settings.json
                     Saved GUI renderer preference

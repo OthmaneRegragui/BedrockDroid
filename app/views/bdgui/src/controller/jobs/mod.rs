@@ -11,6 +11,7 @@ use install::{
 };
 use launch::{gaming_mode_job, launch_job, stop_job};
 use std::sync::mpsc;
+use support::{files_job, open_folder_job};
 
 fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
     match job {
@@ -38,6 +39,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             fullscreen,
             integrated_input,
             scrcpy_quality,
+            guest_memory,
             freeze_apps,
         } => launch_job(
             home,
@@ -51,6 +53,7 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             fullscreen,
             integrated_input,
             scrcpy_quality,
+            guest_memory,
             freeze_apps,
         ),
         Job::Stop { serial, pid } => finish(home, tx, stop_job(home, tx, &serial, pid)),
@@ -59,6 +62,12 @@ fn run_job(home: &Home, job: Job, tx: &mpsc::Sender<Event>) {
             serial,
             enabled,
         } => gaming_mode_job(home, tx, pid, &serial, enabled),
+        Job::Files {
+            folder,
+            serial,
+            direction,
+        } => finish(home, tx, files_job(home, tx, folder, &serial, direction)),
+        Job::OpenFolder { folder } => finish(home, tx, open_folder_job(home, folder)),
     }
 }
 

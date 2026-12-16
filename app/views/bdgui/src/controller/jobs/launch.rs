@@ -4,7 +4,10 @@ use super::support::{device_summary, display_error, exit_summary, report_stage, 
 use crate::model::Event;
 use bd_home::Home;
 use eframe::egui;
-use emulator_android::{GpuMode, LaunchOptions, PlayEvent, PlayMode, PlayOptions, ScrcpyQuality};
+use emulator_android::{
+    GpuMode, GuestMemory, LaunchOptions, MachineProfile, PlayEvent, PlayMode, PlayOptions,
+    ScrcpyQuality,
+};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -23,6 +26,7 @@ pub(super) fn launch_job(
     fullscreen: bool,
     integrated_input: bool,
     scrcpy_quality: ScrcpyQuality,
+    guest_memory: GuestMemory,
     freeze_apps: bool,
 ) {
     let result = launch_emulator(
@@ -37,6 +41,7 @@ pub(super) fn launch_job(
         fullscreen,
         integrated_input,
         scrcpy_quality,
+        guest_memory,
         freeze_apps,
     );
     if let Err(message) = result {
@@ -57,6 +62,7 @@ fn launch_emulator(
     fullscreen: bool,
     integrated_input: bool,
     scrcpy_quality: ScrcpyQuality,
+    guest_memory: GuestMemory,
     freeze_apps: bool,
 ) -> Result<(), String> {
     let mut auto_gaming = false;
@@ -85,6 +91,7 @@ fn launch_emulator(
                 auto_run,
                 fullscreen,
                 scrcpy_quality,
+                guest_memory,
                 freeze_apps,
             );
         }
@@ -102,6 +109,7 @@ fn launch_emulator(
         auto_run,
         fullscreen,
         auto_gaming,
+        guest_memory,
     )
 }
 
@@ -152,14 +160,21 @@ fn launch_windowed(
     auto_run: Option<&str>,
     fullscreen: bool,
     auto_gaming: bool,
+    guest_memory: GuestMemory,
 ) -> Result<(), String> {
     report_stage(tx, format!("Starting Android Emulator with AVD `{avd}`"))?;
+    let memory = emulator_android::list_avds(home)
+        .ok()
+        .and_then(|avds| avds.into_iter().find(|candidate| candidate.name == avd))
+        .map_or_else(Default::default, |summary| {
+            guest_memory.resolve(MachineProfile::detect(&summary))
+        });
     let options = LaunchOptions {
         avd: avd.to_owned(),
         headless,
         gpu,
-        memory_mib: None,
-        cpus: None,
+        memory_mib: memory.memory_mib,
+        cpus: memory.cpus,
         port: 0,
         boot_timeout: BOOT_TIMEOUT,
         fullscreen,
@@ -217,6 +232,13 @@ fn launch_windowed(
         if let Err(error) = adb.tune_interactive(&serial).await {
             let _ = tx.send(Event::Log(format!(
                 "Could not apply the emulator performance profile: {error}"
+            )));
+        }
+        if memory.low_memory
+            && let Err(error) = adb.tune_low_memory(&serial).await
+        {
+            let _ = tx.send(Event::Log(format!(
+                "Could not apply the low-memory guest profile: {error}"
             )));
         }
         let launch_packages = emulator_android::ensure_launch_packages(&adb, &serial).await;
@@ -361,6 +383,7 @@ fn launch_integrated(
     auto_run: Option<&str>,
     fullscreen: bool,
     scrcpy_quality: ScrcpyQuality,
+    guest_memory: GuestMemory,
     freeze_apps: bool,
 ) -> Result<(), String> {
     report_stage(tx, format!("Starting Android Emulator with AVD `{avd}`"))?;
@@ -376,6 +399,7 @@ fn launch_integrated(
         gpu,
         fullscreen,
         scrcpy_quality,
+        guest_memory,
         mode: PlayMode::Scrcpy,
         freeze_apps,
         handle_ctrl_c: false,

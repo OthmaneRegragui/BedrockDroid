@@ -311,10 +311,10 @@ on the development host.
 4. Background jobs are wrapped in `catch_unwind`; an unexpected panic is reported
    as `Failed`, which clears the busy state instead of leaving the dashboard stuck.
 5. Settings persists the global renderer, fullscreen flag, automatic input
-   flag, and scrcpy quality preset in `<home>/launcher-settings.json`. Changing
-   a setting writes immediately or on **Save settings**. The launch job reads
-   the file before spawn, so the Play/STOP path always uses the last saved
-   values. Play always starts `com.mojang.minecraftpe`; the arrow menu beside
+   flag, scrcpy quality preset, and guest memory profile in
+   `<home>/launcher-settings.json`. Changing a setting writes immediately or
+   on **Save settings**. The launch job reads the file before spawn, so the
+   Play/STOP path always uses the last saved values. Play always starts `com.mojang.minecraftpe`; the arrow menu beside
    Play passes no package so Android boots to its home screen. The per-AVD
    `bd.autoRunPackage` value remains available to `bdctl`.
 6. After boot the launch job applies the interactive performance profile
@@ -351,7 +351,17 @@ on the development host.
    overridden with a valid unprivileged, non-5037 value.
 3. Device commands require an explicit serial and run as argv arrays with
    timeouts; boot readiness is checked before property reads.
-4. The Android Emulator receives the same private ADB port plus `ANDROID_TMP`
+4. File transfers use the same isolated ADB. `android-adb::pull`/`push` accept
+   only absolute paths under `/sdcard` or `/storage/emulated/0`, reject `..`
+   traversal, and pass both paths as separate argv values with a ten-minute
+   timeout. `emulator-android::guest_files` exposes two curated folders
+   (`/sdcard/Download` and Minecraft's external data), stages them under
+   `<home>/shared/downloads` and `<home>/shared/minecraft`, probes several
+   known Minecraft locations across Android versions, and reports file counts
+   and byte totals. This is a copy/sync rather than a live mount; the official
+   image has no host folder mount. `bdctl emulator files` and the Play page's
+   **PC file access** panel drive the same controller path.
+5. The Android Emulator receives the same private ADB port plus `ANDROID_TMP`
    and `TEST_TMPDIR` under the project home, so emulator crash/temp files do not
    land in the host's shared `/tmp`.
 
@@ -502,13 +512,33 @@ high (1920 px / 60 fps / 32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The
 guest encodes the stream in software, so a larger stream steals vCPU time from
 the game and adds latency.
 
+Play's guest memory profile is independent of the AVD configuration. The
+emulator's `-memory` and `-cores` flags override `hw.ramSize` and
+`hw.cpu.ncore` for one session without rewriting `config.ini`, so a 4 GiB host
+can run the same installation with a smaller guest and `bdctl emulator run`
+still boots the configured resources. `Auto` (the default) keeps about
+2.5 GiB outside the guest for the desktop, scrcpy, and QEMU, clamps the result
+between 1536 MiB and 4096 MiB, and limits the guest to four vCPUs and to the
+AVD's own caps; on a 4 GiB host it resolves to 1536 MiB / 2 vCPU, on a 6 GiB
+host to 3584 MiB, and on larger hosts to 4096 MiB. `Compact` always uses
+1536 MiB / 2 vCPU, `Balanced` 3072 MiB / 4 vCPU, and `Full` passes no
+override. `Compact`, and `Auto` below 6 GiB of host RAM, also apply guest-side
+low-memory tuning: the background-process cache is set to zero, the
+cached-app freezer is enabled, and `pm trim-caches` and `am kill-all`
+run before the game starts. Foreground apps, the Play Store, Google Play
+services, and the game remain unaffected. The resolved guest plan is logged
+and shown on the Play page; `bdctl emulator play --memory
+auto|compact|balanced|full` exposes the same choice. A profile never enlarges
+a guest beyond the AVD's configured RAM and vCPUs.
+
 `auto` reads the host's logical CPU count and total RAM (from
-`std::thread::available_parallelism` and `/proc/meminfo`) plus the AVD's
-configured vCPUs and memory, then resolves to balanced when the host has at
-least six logical CPUs and 7 GiB of RAM, the AVD has at least two vCPUs, two
-host cores and 4 GiB of RAM remain outside the guest, and the AVD's memory fits
-alongside that reserve. On the 16-CPU / 13.4 GiB development host with its
-8 GiB / 6 vCPU AVD, that resolves to balanced. Otherwise it resolves to
+`std::thread::available_parallelism` and `/proc/meminfo`) plus the guest memory
+and vCPU plan resolved for this session, then resolves to balanced when the
+host has at least six logical CPUs and 7 GiB of RAM, the guest has at least two
+vCPUs, two host cores and 4 GiB of RAM remain outside the guest, and the guest
+memory fits alongside that reserve. On the 16-CPU / 13.4 GiB development host
+with its resolved 4 GiB / 4 vCPU guest, that resolves to balanced. Otherwise it
+resolves to
 performance, which is the safer choice for a four-core laptop, a one-vCPU AVD,
 or a guest that would claim most of host memory. Unknown host memory (platforms
 this build cannot read) never forces a downgrade. Auto never selects high or

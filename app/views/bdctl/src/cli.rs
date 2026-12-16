@@ -1,7 +1,7 @@
 //! Command-line schema: clap types and argument conversions.
 
 use clap::{Parser, Subcommand, ValueEnum};
-use emulator_android::{GpuMode, ScrcpyQuality};
+use emulator_android::{GpuMode, GuestFolder, GuestMemory, ScrcpyQuality};
 use emulator_api::{Accel, DiskFormat, DisplayMode};
 use provision::android::AndroidTag;
 use std::path::PathBuf;
@@ -295,6 +295,11 @@ pub(crate) enum EmulatorCommand {
         /// scrcpy stream preset: also sets the guest panel cap for a fullscreen launch.
         #[arg(long, value_enum, default_value_t = ScrcpyQualityArg::Auto)]
         quality: ScrcpyQualityArg,
+        /// Guest RAM and vCPU profile. Auto sizes the VM from host RAM and
+        /// CPUs: a 4 GiB host gets 1.5 GiB / 2 vCPU and aggressive guest
+        /// memory tuning.
+        #[arg(long, value_enum, default_value_t = MemoryArg::Auto)]
+        memory: MemoryArg,
         /// Rewrite the AVD panel to match the host monitor before booting.
         #[arg(long)]
         match_display: bool,
@@ -316,6 +321,59 @@ pub(crate) enum EmulatorCommand {
         #[arg(long, default_value_t = 300)]
         boot_timeout_secs: u64,
     },
+    /// Copy Android's Download or Minecraft folder between the guest and
+    /// `<home>/shared` on this PC.
+    Files {
+        #[command(subcommand)]
+        action: FilesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum FilesCommand {
+    /// Show the host and guest paths used by a curated folder.
+    Info {
+        #[arg(value_enum)]
+        folder: FolderArg,
+    },
+    /// Copy a folder from the running Android guest to this PC.
+    Pull {
+        #[arg(value_enum)]
+        folder: FolderArg,
+        #[arg(long, short = 's', default_value = "emulator-5554")]
+        serial: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a folder from this PC into the running Android guest.
+    Push {
+        #[arg(value_enum)]
+        folder: FolderArg,
+        #[arg(long, short = 's', default_value = "emulator-5554")]
+        serial: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a staged folder in the desktop file manager.
+    Open {
+        #[arg(value_enum)]
+        folder: FolderArg,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum FolderArg {
+    Downloads,
+    Minecraft,
+}
+
+impl From<FolderArg> for GuestFolder {
+    fn from(value: FolderArg) -> Self {
+        match value {
+            FolderArg::Downloads => Self::Downloads,
+            FolderArg::Minecraft => Self::Minecraft,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -426,6 +484,29 @@ impl From<ScrcpyQualityArg> for ScrcpyQuality {
             ScrcpyQualityArg::Balanced => Self::Balanced,
             ScrcpyQualityArg::High => Self::High,
             ScrcpyQualityArg::Ultra => Self::Ultra,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum MemoryArg {
+    /// Fit the host: 1.5 GiB on a 4 GiB PC, up to 4 GiB on a large one.
+    Auto,
+    /// Smallest playable guest: 1.5 GiB, 2 vCPU, aggressive guest memory tuning.
+    Compact,
+    /// 3 GiB and 4 vCPU for 6-8 GiB hosts.
+    Balanced,
+    /// Keep the AVD's configured RAM and vCPUs.
+    Full,
+}
+
+impl From<MemoryArg> for GuestMemory {
+    fn from(value: MemoryArg) -> Self {
+        match value {
+            MemoryArg::Auto => Self::Auto,
+            MemoryArg::Compact => Self::Compact,
+            MemoryArg::Balanced => Self::Balanced,
+            MemoryArg::Full => Self::Full,
         }
     }
 }

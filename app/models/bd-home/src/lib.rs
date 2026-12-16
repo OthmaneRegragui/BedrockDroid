@@ -44,6 +44,7 @@ const LAYOUT_DIRS: &[&str] = &[
     "avd",
     "android-home",
     "android-user",
+    "shared",
 ];
 
 #[derive(Debug, Error)]
@@ -307,7 +308,12 @@ impl Home {
         &self.root
     }
 
+    /// Project-local staging area for files copied to or from the guest.
     #[must_use]
+    pub fn shared_dir(&self) -> PathBuf {
+        self.root.join("shared")
+    }
+
     pub fn runtime_dir(&self) -> PathBuf {
         self.root.join("runtime")
     }
@@ -668,6 +674,7 @@ mod tests {
         home.ensure_layout().expect("idempotent");
         assert!(home.images_dir().is_dir());
         assert!(home.runs_dir().is_dir());
+        assert!(home.shared_dir().is_dir());
         assert!(home.resolve_image(Path::new("smoke.raw")).is_ok());
         let escape = home
             .resolve_image(Path::new("../escape.raw"))

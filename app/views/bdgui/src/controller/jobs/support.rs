@@ -1,6 +1,8 @@
 //! Shared job helpers: messaging, timeouts, and formatting.
 
 use crate::model::{Event, LicenseDialog};
+use bd_home::Home;
+use emulator_android::{GuestFolder, TransferDirection};
 use std::fmt::Display;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -69,4 +71,30 @@ pub(super) fn exit_summary(exit: &emulator_android::EmulatorExit) -> String {
 
 pub(super) fn display_error(error: impl Display) -> String {
     error.to_string()
+}
+
+/// Copy a curated guest folder between the running Android guest and this PC.
+pub(super) fn files_job(
+    home: &Home,
+    tx: &mpsc::Sender<Event>,
+    folder: GuestFolder,
+    serial: &str,
+    direction: TransferDirection,
+) -> Result<(), String> {
+    let label = format!("{} {}", direction.label(), folder.label());
+    report_stage(tx, format!("{label}..."))?;
+    let runtime = tokio_runtime()?;
+    let adb = emulator_android::isolated_adb(home).map_err(display_error)?;
+    let report = runtime
+        .block_on(emulator_android::transfer_files(
+            home, &adb, serial, folder, direction,
+        ))
+        .map_err(display_error)?;
+    let _ = tx.send(Event::Log(report.summary()));
+    Ok(())
+}
+
+/// Open a staged guest folder in the desktop file manager.
+pub(super) fn open_folder_job(home: &Home, folder: GuestFolder) -> Result<(), String> {
+    emulator_android::open_host_dir(home, folder).map_err(display_error)
 }

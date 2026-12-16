@@ -6,7 +6,8 @@
 use bd_home::Home;
 use eframe::egui;
 use emulator_android::{
-    AvdSpec, AvdSummary, AvdUsage, GamingHotkey, GpuMode, HotkeyWatcher, ScrcpyQuality,
+    AvdSpec, AvdSummary, AvdUsage, GamingHotkey, GpuMode, GuestFolder, GuestMemory, HotkeyWatcher,
+    ScrcpyQuality, TransferDirection,
 };
 use provision::android::{AndroidImage, AndroidTag};
 use serde::{Deserialize, Serialize};
@@ -240,6 +241,8 @@ pub(crate) struct LauncherSettings {
     pub(crate) freeze_apps: bool,
     /// scrcpy stream resolution and frame-rate preset.
     pub(crate) scrcpy_quality: ScrcpyQuality,
+    /// Guest RAM and vCPU profile for Play.
+    pub(crate) guest_memory: GuestMemory,
 }
 
 impl Default for LauncherSettings {
@@ -250,6 +253,7 @@ impl Default for LauncherSettings {
             use_scrcpy: true,
             freeze_apps: true,
             scrcpy_quality: ScrcpyQuality::Auto,
+            guest_memory: GuestMemory::Auto,
         }
     }
 }
@@ -390,6 +394,8 @@ pub(crate) enum Job {
         integrated_input: bool,
         /// scrcpy stream preset when `integrated_input` is set.
         scrcpy_quality: ScrcpyQuality,
+        /// Guest RAM and vCPU profile.
+        guest_memory: GuestMemory,
         /// Disable unused guest apps to free RAM before the target app starts.
         freeze_apps: bool,
     },
@@ -401,6 +407,16 @@ pub(crate) enum Job {
         pid: u32,
         serial: String,
         enabled: bool,
+    },
+    /// Copy a curated guest folder between the Android guest and this PC.
+    Files {
+        folder: GuestFolder,
+        serial: String,
+        direction: TransferDirection,
+    },
+    /// Open a staged guest folder in the desktop file manager.
+    OpenFolder {
+        folder: GuestFolder,
     },
 }
 
@@ -459,6 +475,15 @@ mod tests {
         let settings: LauncherSettings = serde_json::from_str("{}").expect("empty settings object");
         assert!(settings.use_scrcpy);
         assert_eq!(settings.scrcpy_quality, ScrcpyQuality::Auto);
+        assert_eq!(settings.guest_memory, GuestMemory::Auto);
+    }
+
+    #[test]
+    fn guest_memory_round_trips() {
+        let settings: LauncherSettings =
+            serde_json::from_str(r#"{"gpu":"auto","fullscreen":true,"guest_memory":"compact"}"#)
+                .expect("settings object");
+        assert_eq!(settings.guest_memory, GuestMemory::Compact);
     }
 
     #[test]

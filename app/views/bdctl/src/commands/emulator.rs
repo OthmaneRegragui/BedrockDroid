@@ -1,11 +1,12 @@
 //! Emulator, AVD, and emulator-owned command handling.
 
-use crate::cli::{AvdCommand, EmulatorCommand};
+use crate::cli::{AvdCommand, EmulatorCommand, FilesCommand};
 use crate::commands::format::print_adb_info;
 use anyhow::{Context, Result, bail};
 use bd_home::Home;
 use emulator_android::{
-    AvdSpec, AvdSummary, GpuMode, LaunchOptions, PlayEvent, PlayMode, PlayOptions, ScrcpyQuality,
+    AvdSpec, AvdSummary, GpuMode, GuestFolder, LaunchOptions, PlayEvent, PlayMode, PlayOptions,
+    ScrcpyQuality, TransferDirection,
 };
 use provision::android::AndroidTag;
 use provision::emulator as provision_emulator;
@@ -295,6 +296,7 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             no_fullscreen,
             gpu,
             quality,
+            memory,
             match_display,
             windowed,
             no_freeze,
@@ -350,6 +352,7 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
                 gpu: gpu.into(),
                 fullscreen: !no_fullscreen,
                 scrcpy_quality,
+                guest_memory: memory.into(),
                 mode: if windowed {
                     PlayMode::Windowed
                 } else {
@@ -462,7 +465,57 @@ pub(crate) async fn emulator(home: &Home, command: EmulatorCommand) -> Result<()
             }
             Ok(())
         }
+        EmulatorCommand::Files { action } => emulator_files(home, action).await,
     }
+}
+
+/// Handle `bdctl emulator files` subcommands.
+async fn emulator_files(home: &Home, action: FilesCommand) -> Result<()> {
+    match action {
+        FilesCommand::Info { folder } => {
+            let folder = GuestFolder::from(folder);
+            let host_dir = folder.host_dir(home);
+            println!("Folder:  {}", folder.label());
+            println!("Host:    {}", host_dir.display());
+            println!("Guest:   {}", folder.guest_paths().join(", "));
+            println!("{}", folder.description());
+            Ok(())
+        }
+        FilesCommand::Pull {
+            folder,
+            serial,
+            json,
+        } => copy_folder(home, folder.into(), &serial, TransferDirection::Pull, json).await,
+        FilesCommand::Push {
+            folder,
+            serial,
+            json,
+        } => copy_folder(home, folder.into(), &serial, TransferDirection::Push, json).await,
+        FilesCommand::Open { folder } => {
+            emulator_android::open_host_dir(home, folder.into())?;
+            Ok(())
+        }
+    }
+}
+
+async fn copy_folder(
+    home: &Home,
+    folder: GuestFolder,
+    serial: &str,
+    direction: TransferDirection,
+    json: bool,
+) -> Result<()> {
+    let adb = emulator_android::isolated_adb(home)?;
+    let report = emulator_android::transfer_files(home, &adb, serial, folder, direction).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("{}", report.summary());
+        if !report.output.is_empty() {
+            println!("ADB: {}", report.output);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

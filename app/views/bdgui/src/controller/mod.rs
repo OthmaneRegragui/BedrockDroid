@@ -538,6 +538,7 @@ impl BedrockGui {
                 fullscreen: self.settings.fullscreen,
                 integrated_input,
                 scrcpy_quality: self.settings.scrcpy_quality,
+                guest_memory: self.settings.guest_memory,
                 freeze_apps: self.settings.freeze_apps,
             },
         );
@@ -585,6 +586,34 @@ impl BedrockGui {
                 serial,
                 pid: self.run_pid,
             },
+        );
+    }
+
+    /// Copy a curated guest folder between the running Android guest and this PC.
+    pub(crate) fn start_files(
+        &mut self,
+        folder: emulator_android::GuestFolder,
+        direction: emulator_android::TransferDirection,
+    ) {
+        let Some(serial) = self.run_serial.clone() else {
+            self.push_log("Start Android before copying guest files.");
+            return;
+        };
+        self.start_job(
+            &format!("{} {}", direction.label(), folder.label()),
+            Job::Files {
+                folder,
+                serial,
+                direction,
+            },
+        );
+    }
+
+    /// Open a staged guest folder in the desktop file manager.
+    pub(crate) fn start_open_folder(&mut self, folder: emulator_android::GuestFolder) {
+        self.start_job(
+            &format!("Open {} folder", folder.label()),
+            Job::OpenFolder { folder },
         );
     }
 

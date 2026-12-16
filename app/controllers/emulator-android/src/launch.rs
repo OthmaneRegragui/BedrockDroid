@@ -6,7 +6,7 @@ use crate::error::EmulatorError;
 use crate::fs::{create_private_dir, create_private_file};
 use crate::gaming::{FullscreenWatcher, set_fullscreen};
 use crate::{MAX_PORT, MIN_PORT};
-use android_adb::{Adb, AdbIsolation, AndroidDeviceInfo};
+use android_adb::{Adb, AdbIsolation, AndroidDeviceInfo, mirror_adb_keys};
 use bd_home::{Home, validate_name};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -121,6 +121,10 @@ impl RunningEmulator {
         // Once the serial is in `device` state, listing devices on every tick
         // is redundant: a targeted property read is enough until boot finishes.
         let mut device_ready = false;
+        // The emulator can briefly report `unauthorized` while its adb daemon
+        // starts; allow that state to settle instead of failing the whole boot.
+        let mut not_ready_since: Option<Instant> = None;
+        let state_grace = Duration::from_secs(30);
         loop {
             if let Some(child) = self.child.as_mut()
                 && let Some(status) = child
@@ -141,8 +145,20 @@ impl RunningEmulator {
                             devices.iter().find(|device| device.serial == self.serial)
                         {
                             match device.state.as_str() {
-                                "device" => device_ready = true,
-                                "offline" | "connecting" | "booting" => {}
+                                "device" => {
+                                    device_ready = true;
+                                    not_ready_since = None;
+                                }
+                                "offline" | "connecting" | "booting" | "unauthorized" => {
+                                    let since = *not_ready_since.get_or_insert_with(Instant::now);
+                                    if since.elapsed() >= state_grace || Instant::now() >= deadline
+                                    {
+                                        return Err(EmulatorError::DeviceNotReady {
+                                            serial: self.serial.clone(),
+                                            state: device.state.clone(),
+                                        });
+                                    }
+                                }
                                 state => {
                                     return Err(EmulatorError::DeviceNotReady {
                                         serial: self.serial.clone(),
@@ -457,6 +473,10 @@ pub fn start(home: &Home, options: &LaunchOptions) -> Result<RunningEmulator, Em
         .stderr(Stdio::from(stderr))
         .kill_on_drop(true);
     EmulatorEnvironment::new(home, !options.headless).apply(&mut command);
+    // The emulator reads the host ADB key from ANDROID_USER_HOME; the client
+    // uses HOME. Without a mirrored key pair the guest reports `unauthorized`.
+    mirror_adb_keys(&home.android_home(), &home.android_user_home())
+        .map_err(|error| EmulatorError::Invalid(error.to_string()))?;
 
     tracing::info!(
         executable = %installation.executable.display(),
