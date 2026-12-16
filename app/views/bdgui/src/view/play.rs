@@ -70,21 +70,39 @@ impl BedrockGui {
         }
 
         let busy = self.busy.is_some();
-        let right_width = 320.0;
-        let left_width = (ui.available_width() - right_width - 14.0).max(360.0);
-        ui.horizontal_top(|ui| {
+        let available = ui.available_width();
+        // Keep the launch panel and the file-access card inside the window.
+        // Narrow windows stack the columns instead of pushing the right column
+        // off-screen.
+        if available >= 900.0 {
+            let right_width = 320.0;
+            let left_width = available - right_width - 14.0;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(left_width);
+                    self.draw_hero(ui);
+                    ui.add_space(12.0);
+                    self.draw_file_access(ui);
+                    ui.add_space(12.0);
+                    self.draw_activity_card(ui, 260.0);
+                });
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.set_width(right_width);
+                    self.draw_launch_panel(ui, busy);
+                });
+            });
+        } else {
             ui.vertical(|ui| {
-                ui.set_width(left_width);
                 self.draw_hero(ui);
+                ui.add_space(12.0);
+                self.draw_launch_panel(ui, busy);
+                ui.add_space(12.0);
+                self.draw_file_access(ui);
                 ui.add_space(12.0);
                 self.draw_activity_card(ui, 260.0);
             });
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.set_width(right_width);
-                self.draw_launch_panel(ui, busy);
-            });
-        });
+        }
     }
 
     pub(super) fn draw_empty_installations(&mut self, ui: &mut egui::Ui) {
@@ -444,32 +462,57 @@ impl BedrockGui {
                 };
                 ui.label(egui::RichText::new(reason).small().color(MUTED));
             }
+        });
+        if let Some(target) = launch_target {
+            self.start_launch(target);
+        }
+    }
 
-            ui.add_space(12.0);
-            ui.separator();
-            ui.label(egui::RichText::new("PC FILE ACCESS").size(9.0).color(MUTED));
+    /// Compact, always-visible card for the two curated guest folders.
+    /// Buttons wrap instead of overflowing when the window is narrow.
+    fn draw_file_access(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("PC file access")
+                        .size(14.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("staged under <home>/shared")
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+            });
             ui.label(
                 egui::RichText::new(
-                    "Copy Android's Downloads or Minecraft folder between this PC and the guest. Staged files live under <home>/shared.",
+                    "Copy Android's Downloads or Minecraft folder to this PC, or the other way around. Copying needs a running guest.",
                 )
                 .small()
                 .color(MUTED),
             );
             let copy_ready = self.run_serial.is_some() && self.busy.is_none();
             for folder in GuestFolder::ALL {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
+                ui.separator();
                 ui.label(egui::RichText::new(folder.label()).small().strong());
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(copy_ready, egui::Button::new("From Android").small())
-                        .on_hover_text(folder.description())
+                        .on_hover_text(format!("Copy {} from the guest to this PC", folder.label()))
                         .clicked()
                     {
                         self.start_files(folder, TransferDirection::Pull);
                     }
                     if ui
                         .add_enabled(copy_ready, egui::Button::new("To Android").small())
-                        .on_hover_text(folder.description())
+                        .on_hover_text(format!(
+                            "Copy {} from this PC into the guest",
+                            folder.label()
+                        ))
                         .clicked()
                     {
                         self.start_files(folder, TransferDirection::Push);
@@ -484,9 +527,6 @@ impl BedrockGui {
                 });
             }
         });
-        if let Some(target) = launch_target {
-            self.start_launch(target);
-        }
     }
 
     fn draw_activity_card(&self, ui: &mut egui::Ui, max_height: f32) {
