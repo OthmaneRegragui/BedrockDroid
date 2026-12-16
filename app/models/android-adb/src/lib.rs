@@ -468,36 +468,17 @@ impl Adb {
 
     /// Open a shared-storage folder in the guest's file manager.
     ///
-    /// Different Android builds register different folder intents, so several
-    /// are tried in order and the first one the device accepts wins.
+    /// `DocumentsUI` (AOSP's Files app) handles a VIEW intent whose data is a
+    /// `content://com.android.externalstorage.documents/document/<id>` URI with
+    /// the `vnd.android.document/directory` MIME type. That form works for both
+    /// `/sdcard/Download` and the Minecraft app folder; the other URI forms are
+    /// tried as fallbacks for OEM file managers.
     pub async fn open_shared_folder(&self, serial: &str, path: &str) -> Result<String, AdbError> {
         validate_serial(serial)?;
         validate_shared_remote_path(path)?;
-        let document_id = external_storage_document_id(path);
-        let uris = [
-            format!("file://{path}"),
-            format!("content://com.android.externalstorage.documents/tree/{document_id}"),
-            format!("content://com.android.externalstorage.documents/document/{document_id}"),
-        ];
-        let types = [
-            "resource/folder",
-            "vnd.android.document/tree",
-            "vnd.android.document/directory",
-        ];
         let mut last_error = None;
-        for (uri, mime) in uris.iter().zip(types) {
-            let args = [
-                "shell",
-                "am",
-                "start",
-                "-a",
-                "android.intent.action.VIEW",
-                "-d",
-                uri.as_str(),
-                "-t",
-                mime,
-            ];
-            match self.shell(serial, &args).await {
+        for (uri, mime) in folder_view_intents(path) {
+            match self.shell(serial, &am_start_view_args(&uri, mime)).await {
                 Ok(output) if !am_start_failed(&output) => return Ok(output),
                 Ok(output) => last_error = Some(output.trim().to_owned()),
                 Err(error) => last_error = Some(error.to_string()),
@@ -1265,6 +1246,42 @@ fn parse_task_id_from_dumpsys(output: &str, package: &str) -> Option<u32> {
     None
 }
 
+/// Ordered folder-view intents for a shared-storage path.
+///
+/// AOSP `DocumentsUI` resolves the `document/` URI with the directory MIME
+/// type directly to its browse view for both `/sdcard/Download` and app-specific
+/// folders. The `tree/` and `file://` forms are fallback attempts for OEM file
+/// managers that register different intent filters.
+fn folder_view_intents(path: &str) -> [(String, &'static str); 3] {
+    let document_id = external_storage_document_id(path);
+    [
+        (
+            format!("content://com.android.externalstorage.documents/document/{document_id}"),
+            "vnd.android.document/directory",
+        ),
+        (
+            format!("content://com.android.externalstorage.documents/tree/{document_id}"),
+            "vnd.android.document/tree",
+        ),
+        (format!("file://{path}"), "resource/folder"),
+    ]
+}
+
+/// Build the `am start` argument vector. `Adb::shell` prepends `shell`, so this
+/// must not include one.
+fn am_start_view_args<'a>(uri: &'a str, mime: &'a str) -> [&'a str; 8] {
+    [
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        uri,
+        "-t",
+        mime,
+    ]
+}
+
 /// Build the `DocumentsProvider` document ID for a path in shared storage.
 fn external_storage_document_id(path: &str) -> String {
     let relative = path
@@ -1281,11 +1298,12 @@ fn external_storage_document_id(path: &str) -> String {
 /// `am start` can exit successfully while reporting that nothing handled the
 /// intent, so check its output as well as the exit status.
 fn am_start_failed(output: &str) -> bool {
-    let first = output.trim_start();
-    first.starts_with("Error")
-        || first.contains("Error type")
-        || first.contains("Activity not started")
-        || first.contains("No component found")
+    let lowered = output.to_ascii_lowercase();
+    lowered.contains("error")
+        || lowered.contains("activity not started")
+        || lowered.contains("no component found")
+        || lowered.contains("inaccessible")
+        || lowered.contains("not found")
 }
 
 /// Reject paths that would escape Android shared storage or that ADB cannot
@@ -1678,9 +1696,35 @@ mod tests {
             "primary%3AAndroid%2Fdata%2Fcom.mojang.minecraftpe%2Ffiles"
         );
         assert!(am_start_failed("Error type 3: Activity not started"));
+        assert!(am_start_failed(
+            "/system/bin/sh: shell: inaccessible or not found"
+        ));
         assert!(!am_start_failed(
             "Starting: Intent { act=android.intent.action.VIEW }"
         ));
+    }
+
+    #[test]
+    fn opens_shared_folders_with_documentsui_directory_intent() {
+        let (uri, mime) = &folder_view_intents("/sdcard/Download")[0];
+        assert_eq!(
+            uri,
+            "content://com.android.externalstorage.documents/document/primary%3ADownload"
+        );
+        assert_eq!(mime, &"vnd.android.document/directory");
+
+        let (minecraft_uri, _) =
+            &folder_view_intents("/sdcard/Android/data/com.mojang.minecraftpe/files")[0];
+        assert_eq!(
+            minecraft_uri,
+            "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2Fcom.mojang.minecraftpe%2Ffiles"
+        );
+
+        // `Adb::shell` adds `shell` itself; a duplicate would run
+        // `adb shell shell am start ...` and never open the folder.
+        let args = am_start_view_args(uri, mime);
+        assert_eq!(args[0], "am");
+        assert!(!args.contains(&"shell"));
     }
 
     #[test]
