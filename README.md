@@ -4,6 +4,10 @@
 
 # BedrockDroid
 
+**[Download compiled builds](https://othmaneregragui.github.io/BedrockDroid/)** ·
+[Releases](https://github.com/OthmaneRegragui/BedrockDroid/releases) ·
+[Source](https://github.com/OthmaneRegragui/BedrockDroid)
+
 BedrockDroid is a Rust-first Android gaming environment manager. It provisions
 an official Android Emulator virtual device, manages its lifecycle, connects
 over ADB, and keeps every runtime, image, AVD, download, and log inside a single

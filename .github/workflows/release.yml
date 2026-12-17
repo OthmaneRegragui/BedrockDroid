@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-appimage:
+    name: Linux AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin bdgui --bin bdctl
+
+      - name: Package AppImage
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev.${GITHUB_RUN_NUMBER}"
+          fi
+
+          APPNAME=BedrockDroid
+          APPDIR="$PWD/${APPNAME}.AppDir"
+          mkdir -p "$APPDIR/usr/bin" \
+                   "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+          install -m 755 target/release/bdgui "$APPDIR/usr/bin/bdgui"
+          install -m 755 target/release/bdctl "$APPDIR/usr/bin/bdctl"
+          install -m 644 app/views/bdgui/assets/logo-512.png "$APPDIR/${APPNAME}.png"
+          install -m 644 app/views/bdgui/assets/logo-512.png \
+            "$APPDIR/usr/share/icons/hicolor/512x512/apps/${APPNAME}.png"
+
+          cat > "$APPDIR/${APPNAME}.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=BedrockDroid
+          Comment=Android game launcher and emulator manager
+          Exec=bdgui
+          Icon=BedrockDroid
+          Categories=Game;Emulator;
+          Terminal=false
+          EOF
+          cp "$APPDIR/${APPNAME}.desktop" "$APPDIR/usr/share/applications/${APPNAME}.desktop"
+
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export PATH="$HERE/usr/bin:$PATH"
+          exec "$HERE/usr/bin/bdgui" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+
+          curl -fL --retry 3 -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream \
+            "$APPDIR" "${APPNAME}-${VERSION}-x86_64.AppImage"
+          mkdir -p dist
+          mv "${APPNAME}-${VERSION}-x86_64.AppImage" dist/
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: dist/*.AppImage
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bin bdgui --bin bdctl
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}".TrimStart("v")
+          } else {
+            $version = "0.0.0-dev.${{ github.run_number }}"
+          }
+          $staging = "dist/BedrockDroid"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item target/release/bdgui.exe $staging/
+          Copy-Item target/release/bdctl.exe $staging/
+          Copy-Item README.md, LICENSE $staging/
+          Compress-Archive -Path $staging -DestinationPath "dist/BedrockDroid-$version-windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [linux-appimage, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

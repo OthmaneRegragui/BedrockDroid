@@ -1,8 +1,8 @@
 //! Application shell: navigation, status bars, and top-level layout.
 
 use super::theme::{
-    MUTED, OK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background,
-    paint_sidebar_border, paint_status_bar_border, paint_top_bar_border,
+    MUTED, OK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background, paint_sidebar_border,
+    paint_status_bar_border, paint_top_bar_border,
 };
 use super::widgets::{badge, format_ram, nav_button, tag_label};
 use crate::model::{BedrockGui, Job, Page, RunPhase};

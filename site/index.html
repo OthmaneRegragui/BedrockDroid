@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BedrockDroid — Downloads</title>
+  <meta name="description" content="Download compiled BedrockDroid builds for Linux and Windows.">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <style>
+    :root {
+      --bg: #0b0f0c;
+      --panel: #111a13;
+      --panel-2: #15221a;
+      --border: #2a541f;
+      --green: #5cb337;
+      --green-bright: #73cc49;
+      --text: #e9ecef;
+      --muted: #9ba1a8;
+      --danger: #c44a4a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      background:
+        linear-gradient(180deg, rgba(42, 84, 31, 0.18), transparent 340px),
+        var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    a { color: var(--green-bright); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 0 20px 64px; }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 44px 0 28px;
+      border-bottom: 2px solid var(--border);
+    }
+    header img { width: 84px; height: 84px; image-rendering: pixelated; }
+    h1 { margin: 0; font-size: clamp(28px, 5vw, 44px); letter-spacing: 0.02em; }
+    .tagline { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+    .top-links { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; }
+    section { margin-top: 34px; }
+    h2 { font-size: 18px; margin: 0 0 14px; color: var(--green-bright); }
+    .release-meta { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--panel);
+      border: 2px solid var(--panel-2);
+      border-left: 4px solid var(--green);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card h3 { margin: 0; font-size: 16px; }
+    .card .filename { color: var(--muted); font-size: 12px; word-break: break-all; }
+    .card .size { color: var(--muted); font-size: 12px; }
+    .btn {
+      display: inline-block;
+      margin-top: 6px;
+      padding: 10px 14px;
+      background: var(--green);
+      color: #071006;
+      font-weight: 700;
+      font-size: 14px;
+      text-align: center;
+      border-bottom: 3px solid #2a541f;
+      transition: background 0.12s ease;
+    }
+    .btn:hover { background: var(--green-bright); text-decoration: none; }
+    .status {
+      background: var(--panel);
+      border: 2px solid var(--panel-2);
+      padding: 20px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .status.error { border-left: 4px solid var(--danger); color: #f0c9c9; }
+    .releases { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+    .releases li {
+      background: var(--panel);
+      border: 2px solid var(--panel-2);
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+    .muted { color: var(--muted); }
+    footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 2px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    code {
+      background: var(--panel-2);
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 0.92em;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="logo.svg" alt="BedrockDroid logo">
+      <div>
+        <h1>BedrockDroid</h1>
+        <p class="tagline">Android gaming environment manager for Linux and Windows.</p>
+        <div class="top-links">
+          <a href="https://github.com/OthmaneRegragui/BedrockDroid">Source on GitHub</a>
+          <a href="https://github.com/OthmaneRegragui/BedrockDroid/releases">All releases</a>
+          <a href="https://github.com/OthmaneRegragui/BedrockDroid/actions">Build logs</a>
+        </div>
+      </div>
+    </header>
+
+    <section>
+      <h2>Latest downloads</h2>
+      <div id="latest" class="status">Loading releases…</div>
+    </section>
+
+    <section>
+      <h2>How to run</h2>
+      <div class="status">
+        <p style="margin-top:0"><strong>Linux AppImage</strong> — <code>chmod +x BedrockDroid-*-x86_64.AppImage</code>, then run it. Android emulation needs KVM (<code>/dev/kvm</code>). The AppImage contains both <code>bdgui</code> and <code>bdctl</code>.</p>
+        <p style="margin-bottom:0"><strong>Windows x64</strong> — extract the zip and run <code>bdgui.exe</code> (or <code>bdctl.exe</code> from a terminal). Android emulation requires hardware virtualization (WHPX / Hyper-V) enabled.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>Release history</h2>
+      <ul id="releases" class="releases"></ul>
+    </section>
+
+    <footer>
+      <span>BedrockDroid is MIT licensed. Android SDK components require their own license acceptance.</span>
+      <span>Built automatically by GitHub Actions.</span>
+    </footer>
+  </div>
+
+  <script>
+    const REPO = "OthmaneRegragui/BedrockDroid";
+    const latestEl = document.getElementById("latest");
+    const releasesEl = document.getElementById("releases");
+
+    function formatSize(bytes) {
+      if (!bytes) return "";
+      const mb = bytes / (1024 * 1024);
+      return mb >= 1024 ? (mb / 1024).toFixed(2) + " GB" : mb.toFixed(1) + " MB";
+    }
+
+    function platformFor(name) {
+      if (name.endsWith(".AppImage")) return "Linux x86_64 — AppImage";
+      if (name.toLowerCase().includes("windows") && name.endsWith(".zip")) return "Windows x64 — Portable zip";
+      return "Other asset";
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+
+    function renderLatest(release) {
+      if (!release) {
+        latestEl.className = "status";
+        latestEl.innerHTML =
+          'No compiled release has been published yet. Check the ' +
+          '<a href="https://github.com/' + REPO + '/releases">releases page</a> or ' +
+          '<a href="https://github.com/' + REPO + '/actions">build logs</a>.';
+        return;
+      }
+      const assets = (release.assets || []).filter((asset) => !asset.name.endsWith(".txt"));
+      if (!assets.length) {
+        latestEl.className = "status";
+        latestEl.innerHTML =
+          'The latest release has no downloadable assets yet. See the ' +
+          '<a href="' + escapeHtml(release.html_url) + '">release page</a>.';
+        return;
+      }
+      latestEl.className = "cards";
+      latestEl.innerHTML = assets.map((asset) => {
+        const platform = platformFor(asset.name);
+        return '<div class="card">' +
+          '<h3>' + escapeHtml(platform) + '</h3>' +
+          '<div class="filename">' + escapeHtml(asset.name) + '</div>' +
+          '<div class="size">' + escapeHtml(formatSize(asset.size)) +
+          ' · ' + asset.download_count + ' downloads</div>' +
+          '<a class="btn" href="' + escapeHtml(asset.browser_download_url) + '" rel="noopener">Download</a>' +
+          '</div>';
+      }).join("");
+    }
+
+    function renderReleases(releases) {
+      if (!releases.length) {
+        releasesEl.innerHTML = '<li class="muted">No releases yet.</li>';
+        return;
+      }
+      releasesEl.innerHTML = releases.map((release) => {
+        const date = release.published_at ? release.published_at.slice(0, 10) : "";
+        const tag = release.tag_name || release.name || "release";
+        return '<li><a href="' + escapeHtml(release.html_url) + '">' + escapeHtml(tag) + '</a>' +
+          '<span class="muted">' + escapeHtml(date) + ' · ' +
+          (release.assets ? release.assets.length : 0) + ' files</span></li>';
+      }).join("");
+    }
+
+    async function load() {
+      try {
+        const response = await fetch(
+          "https://api.github.com/repos/" + REPO + "/releases?per_page=15",
+          { headers: { Accept: "application/vnd.github+json" } }
+        );
+        if (!response.ok) throw new Error("GitHub API returned HTTP " + response.status);
+        const releases = await response.json();
+        const published = releases.filter((release) => !release.draft);
+        renderLatest(published[0] || null);
+        renderReleases(published);
+      } catch (error) {
+        latestEl.className = "status error";
+        latestEl.innerHTML =
+          'Could not load release data (' + escapeHtml(error.message) + '). ' +
+          '<a href="https://github.com/' + REPO + '/releases">Open the releases page</a>.';
+        releasesEl.innerHTML =
+          '<li><a href="https://github.com/' + REPO + '/releases">View all releases on GitHub</a></li>';
+      }
+    }
+
+    load();
+  </script>
+</body>
+</html>
