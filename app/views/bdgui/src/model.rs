@@ -424,6 +424,8 @@ pub(crate) enum Job {
 pub(crate) struct BedrockGui {
     /// Lets background threads request an immediate repaint without a timer.
     pub(crate) repaint: egui::Context,
+    /// Rasterized launcher logo for the in-app top bar.
+    pub(crate) logo: egui::TextureHandle,
     pub(crate) home: Home,
     pub(crate) config: Config,
     pub(crate) settings: LauncherSettings,

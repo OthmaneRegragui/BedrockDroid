@@ -504,8 +504,10 @@ Android sees real UHID devices rather than the emulator window's keyboard and
 touch translation. The guest boots with `hw.audioOutput=yes`, no `-no-audio`
 flag, and headless launches keep the regular QEMU binary with `-qemu -display
 none`, so guest audio reaches the host PulseAudio sink through the emulator
-even though scrcpy itself carries video and input only (its own capture path
-needs Android 11+ and this AVD is Android 10). The video preset is selectable
+even though scrcpy itself carries no audio (its own capture path
+needs Android 11+ and this AVD is Android 10). scrcpy's clipboard autosync is
+left enabled, so copying text on the host updates the guest clipboard and
+copying in the guest updates the host clipboard. The video preset is selectable
 in Settings and through `bdctl emulator play --quality`: auto (default),
 performance (960 px / 30 fps / 6 Mbps), balanced (1280 px / 60 fps / 12 Mbps),
 high (1920 px / 60 fps / 32 Mbps), or ultra (2560 px / 60 fps / 48 Mbps). The

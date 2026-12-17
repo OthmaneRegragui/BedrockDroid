@@ -87,8 +87,17 @@ impl BedrockGui {
                 "Could not read launcher settings: {error}. Using defaults."
             ));
         }
+        let logo = repaint.load_texture(
+            "bedrockdroid-logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [crate::LOGO_SIZE as usize; 2],
+                crate::LOGO_RGBA,
+            ),
+            egui::TextureOptions::NEAREST,
+        );
         Self {
             repaint,
+            logo,
             home,
             config: Config::default(),
             settings,

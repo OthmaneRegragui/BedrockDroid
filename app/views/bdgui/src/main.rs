@@ -15,8 +15,21 @@ use bd_home::Home;
 use eframe::egui;
 use model::BedrockGui;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const WINDOW_TITLE: &str = "BedrockDroid Launcher";
+
+/// 256x256 RGBA pixels rasterized from `assets/logo.svg`.
+pub(crate) const LOGO_RGBA: &[u8] = include_bytes!("../assets/logo-256.rgba");
+pub(crate) const LOGO_SIZE: u32 = 256;
+
+fn window_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: LOGO_RGBA.to_vec(),
+        width: LOGO_SIZE,
+        height: LOGO_SIZE,
+    }
+}
 
 fn main() {
     let home_arg = match parse_args() {
@@ -36,7 +49,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 820.0])
-            .with_min_inner_size([1024.0, 680.0]),
+            .with_min_inner_size([1024.0, 680.0])
+            .with_icon(Arc::new(window_icon())),
         ..eframe::NativeOptions::default()
     };
     if let Err(error) = eframe::run_native(

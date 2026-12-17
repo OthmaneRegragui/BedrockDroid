@@ -622,9 +622,9 @@ pub async fn restore_play_apps(adb: &Adb, serial: &str) -> RestoreReport {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayMode {
-    /// Boot the emulator headless and attach scrcpy for video and UHID input.
-    /// Guest audio still reaches the host through the emulator's audio backend;
-    /// scrcpy itself carries video and input only.
+    /// Boot the emulator headless and attach scrcpy for video, UHID input, and
+    /// bidirectional clipboard sync. Guest audio still reaches the host through
+    /// the emulator's audio backend.
     #[default]
     Scrcpy,
     /// Use the emulator's own window instead. Host keyboard works, but mouse
@@ -1372,8 +1372,8 @@ pub fn build_scrcpy_args(
         format!("--max-size={}", quality.max_size()),
         format!("--max-fps={}", quality.max_fps()),
         format!("--video-bit-rate={}", quality.bit_rate()),
-        // Clipboard sync and hover motion are pure overhead for a game.
-        "--no-clipboard-autosync".to_owned(),
+        // Clipboard autosync stays at its default (enabled) so text can be
+        // copied and pasted in both directions between host and guest.
         "--stay-awake".to_owned(),
     ];
     if scrcpy_major >= 2 {
@@ -1518,7 +1518,6 @@ mod tests {
                 "--max-size=1280",
                 "--max-fps=60",
                 "--video-bit-rate=12000000",
-                "--no-clipboard-autosync",
                 "--stay-awake",
                 "--video-codec=h264",
                 "--video-buffer=0",
@@ -1783,7 +1782,15 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.contains("=uhid")));
         assert!(!args.iter().any(|arg| arg == "--video-codec=h264"));
         assert!(!args.iter().any(|arg| arg == "--video-buffer=0"));
-        assert!(args.iter().any(|arg| arg == "--no-clipboard-autosync"));
+        assert!(!args.iter().any(|arg| arg == "--no-clipboard-autosync"));
+    }
+
+    #[test]
+    fn keeps_clipboard_autosync_enabled_for_all_scrcpy_versions() {
+        for major in 1..=5 {
+            let args = build_scrcpy_args("emulator-5554", major, false, ScrcpyQuality::Balanced);
+            assert!(!args.iter().any(|arg| arg == "--no-clipboard-autosync"));
+        }
     }
 
     #[test]

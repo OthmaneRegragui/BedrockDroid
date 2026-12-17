@@ -1,7 +1,7 @@
 //! Application shell: navigation, status bars, and top-level layout.
 
 use super::theme::{
-    ACCENT, MUTED, OK, PIXEL_BLACK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background,
+    MUTED, OK, SURFACE, TEXT, TOP_BAR, WARNING, paint_pixel_background,
     paint_sidebar_border, paint_status_bar_border, paint_top_bar_border,
 };
 use super::widgets::{badge, format_ram, nav_button, tag_label};
@@ -38,16 +38,9 @@ impl BedrockGui {
 
     fn draw_top_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(rect, egui::CornerRadius::ZERO, PIXEL_BLACK);
-            painter.rect_filled(rect.shrink(2.0), egui::CornerRadius::ZERO, ACCENT);
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "BD",
-                egui::FontId::proportional(12.0),
-                egui::Color32::WHITE,
+            ui.add(
+                egui::Image::from_texture((self.logo.id(), egui::vec2(36.0, 36.0)))
+                    .fit_to_exact_size(egui::vec2(36.0, 36.0)),
             );
             ui.add_space(4.0);
             ui.vertical(|ui| {

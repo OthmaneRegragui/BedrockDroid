@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="app/views/bdgui/assets/logo.svg" width="160" height="160" alt="BedrockDroid logo">
+</p>
+
 # BedrockDroid
 
 BedrockDroid is a Rust-first Android gaming environment manager. It provisions
@@ -43,7 +47,7 @@ Verified on the development host (Fedora 44, Linux x86_64, AMD-V, KVM):
 | Orientation locking, per-AVD auto-run, package-scoped immersive bars, kiosk task pinning | Working |
 | Guest audio output to the host PulseAudio sink (windowed and headless) | Working |
 | Native launcher (`bdgui`) | Working |
-| `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator |
+| `emulator play` with scrcpy UHID input (mouse, keyboard, gamepad) | Working; guest audio reaches the host through the emulator; clipboard sync is bidirectional |
 | Optional direct emulator window (`--windowed`) | Working; keyboard only, mouse clicks map to touches |
 | Play-time guest cleanup (uninstall heavy apps, disable optional system apps) | Working; `--no-freeze` opts out, `emulator restore-apps` reinstalls and re-enables |
 | Play-time guest memory/CPU profile | Working; `--memory auto` gives a 4 GiB PC 1.5 GiB / 2 vCPU with aggressive guest memory tuning, larger hosts up to 4 GiB / 4 vCPU, `full` keeps the AVD configuration |
@@ -76,7 +80,8 @@ verified versions, and known rendering failures.
   `bdctl emulator play --windowed` is passed. A system scrcpy on `PATH` is used
   when it is new enough. scrcpy 2 supports UHID keyboard and mouse; gamepad
   forwarding needs 3. Guest audio reaches the host through the emulator in
-  either mode; scrcpy carries video and input only. Without scrcpy, Play falls
+  either mode; scrcpy carries video, input, and clipboard sync (copy and paste
+  text between host and guest in both directions). Without scrcpy, Play falls
   back to the emulator window, where the keyboard works but mouse clicks map to
   touches and gamepads are not forwarded.
 - `whiptail` or `dialog` if you use the shell UI fallback.
@@ -146,7 +151,8 @@ $B emulator run --avd bd-api29 --gpu auto
 
 # Play boots headless, attaches scrcpy for real UHID mouse, keyboard, and
 # gamepad input, and starts the configured app. Guest audio reaches the host
-# through the emulator. `--quality` caps the guest panel used by fullscreen
+# through the emulator, and clipboard text is synced both ways between host
+# and guest. `--quality` caps the guest panel used by fullscreen
 # launches: auto (default; detects host CPUs and RAM plus the resolved guest
 # and picks balanced when there is headroom, otherwise performance),
 # performance 1280x800, balanced/high 1920x1080, ultra 2560x1600.

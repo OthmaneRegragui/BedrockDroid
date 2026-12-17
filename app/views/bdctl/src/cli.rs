@@ -283,7 +283,7 @@ pub(crate) enum EmulatorCommand {
     },
     /// Boot the AVD and start the configured app with full UHID mouse, keyboard,
     /// and gamepad input. Guest audio reaches the host through the emulator's
-    /// audio backend; scrcpy carries video and input only.
+    /// audio backend; clipboard text syncs both ways between host and guest.
     Play {
         #[arg(long, value_name = "NAME")]
         avd: String,
