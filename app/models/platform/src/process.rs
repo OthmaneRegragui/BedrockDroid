@@ -197,6 +197,7 @@ mod linux {
 /// Parse `pid`, `comm`, `ppid`, and user+system CPU ticks from
 /// `/proc/<pid>/stat`. `comm` may contain spaces and parentheses, so the
 /// fields after it are located from the last `)`.
+#[cfg(any(target_os = "linux", test))]
 fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
@@ -211,6 +212,7 @@ fn parse_stat(stat: &str) -> Option<(String, u32, u64)> {
 }
 
 /// Parse `VmRSS` (reported in KiB) from `/proc/<pid>/status`.
+#[cfg(any(target_os = "linux", test))]
 fn parse_vm_rss_bytes(status: &str) -> u64 {
     for line in status.lines() {
         let Some((key, value)) = line.split_once(':') else {
