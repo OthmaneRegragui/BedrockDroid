@@ -302,7 +302,7 @@ fn discover_adjacent_data_dir(binary: &Path) -> Option<PathBuf> {
     .find(|candidate| candidate.is_dir())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use bd_home::AndroidEnvironment;

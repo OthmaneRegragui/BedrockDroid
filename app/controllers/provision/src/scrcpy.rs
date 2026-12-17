@@ -255,9 +255,12 @@ fn executable_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use bd_home::{AndroidEnvironment, Home};
+    #[cfg(unix)]
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(unix)]
     fn temp_home(name: &str) -> (PathBuf, Home) {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

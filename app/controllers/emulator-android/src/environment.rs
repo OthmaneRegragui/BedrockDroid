@@ -120,6 +120,7 @@ pub struct EmulatorEnvironment {
     user_home: PathBuf,
     tmp_dir: PathBuf,
     adb_server_port: u16,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     windowed: bool,
 }
 
@@ -139,6 +140,7 @@ impl EmulatorEnvironment {
 
     #[must_use]
     pub fn env_pairs(&self) -> Vec<(&'static str, OsString)> {
+        #[allow(unused_mut)]
         let mut pairs = vec![
             ("HOME", self.home.clone().into_os_string()),
             ("USERPROFILE", self.home.clone().into_os_string()),

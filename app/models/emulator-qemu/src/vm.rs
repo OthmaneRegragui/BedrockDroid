@@ -220,6 +220,7 @@ fn make_endpoint(run_dir: &Path) -> Result<QmpEndpoint, QemuError> {
     }
     #[cfg(not(unix))]
     {
+        let _ = run_dir;
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
         let address = listener.local_addr()?;
         drop(listener);
@@ -267,6 +268,7 @@ fn make_private_dir(path: &Path) -> Result<(), QemuError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn make_private_dir(_path: &Path) -> Result<(), QemuError> {
     Ok(())
 }
