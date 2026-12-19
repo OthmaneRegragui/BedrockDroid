@@ -12,6 +12,9 @@ workspace = true
 name = "bdctl"
 path = "src/main.rs"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 android-adb = { path = "../../models/android-adb" }
 anyhow.workspace = true

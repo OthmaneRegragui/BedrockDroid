@@ -7,8 +7,9 @@ mod jobs;
 
 use crate::model::{
     BedrockGui, Component, Config, EditState, Event, InstalledImage, Job, LaunchTarget,
-    LauncherSettings, Page, RunPhase, StatusSnapshot,
+    LauncherSettings, Page, RunPhase, StatusSnapshot, UpdateStatus,
 };
+use crate::update;
 use android_adb::Adb;
 use bd_home::Home;
 use eframe::egui;
@@ -95,7 +96,7 @@ impl BedrockGui {
             ),
             egui::TextureOptions::NEAREST,
         );
-        Self {
+        let mut gui = Self {
             repaint,
             logo,
             home,
@@ -116,6 +117,8 @@ impl BedrockGui {
             catalog_choice: None,
             catalog_error: None,
             catalog_loading: false,
+            update_status: UpdateStatus::Idle,
+            update_prompt_open: false,
             license: None,
             run_phase: RunPhase::Idle,
             run_avd: None,
@@ -130,7 +133,11 @@ impl BedrockGui {
             run_details: String::new(),
             tx,
             rx,
+        };
+        if gui.settings.check_updates_on_start {
+            gui.start_update_check(false);
         }
+        gui
     }
 
     pub(crate) fn selected_summary(&self) -> Option<&AvdSummary> {
@@ -263,6 +270,37 @@ impl BedrockGui {
                         "Could not load the Google Play system image catalog: {message}"
                     ));
                 }
+                Event::UpdateChecked { result, manual } => match result {
+                    Ok(release) => {
+                        if update::is_newer(&release) {
+                            let ignored = self.settings.ignored_update_version.as_deref()
+                                == Some(release.tag.as_str());
+                            if ignored && !manual {
+                                self.update_status = UpdateStatus::Ignored(release);
+                            } else {
+                                self.push_log(format!(
+                                    "Update available on GitHub: {}",
+                                    release.tag
+                                ));
+                                self.update_status = UpdateStatus::Available(release);
+                                self.update_prompt_open = true;
+                            }
+                        } else {
+                            self.push_log(format!(
+                                "BedrockDroid v{} is up to date (latest release {}).",
+                                env!("CARGO_PKG_VERSION"),
+                                release.tag
+                            ));
+                            self.update_status = UpdateStatus::UpToDate {
+                                latest: release.tag,
+                            };
+                        }
+                    }
+                    Err(message) => {
+                        self.push_log(format!("Update check failed: {message}"));
+                        self.update_status = UpdateStatus::Failed(message);
+                    }
+                },
                 Event::AvdCreated(name) => {
                     self.selected_avd.clone_from(&name);
                     self.creating = false;
@@ -703,6 +741,93 @@ impl BedrockGui {
                 let _ = emulator_android::terminate_process(pid);
             }
         });
+    }
+
+    pub(crate) fn start_update_check(&mut self, manual: bool) {
+        if matches!(self.update_status, UpdateStatus::Checking) {
+            return;
+        }
+        self.update_prompt_open = false;
+        self.update_status = UpdateStatus::Checking;
+        if manual {
+            self.push_log("Checking GitHub for a newer BedrockDroid release...");
+        }
+        let tx = self.tx.clone();
+        let panic_tx = tx.clone();
+        std::thread::spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = update::fetch_latest_release();
+                let _ = tx.send(Event::UpdateChecked { result, manual });
+            }));
+            if outcome.is_err() {
+                let _ = panic_tx.send(Event::UpdateChecked {
+                    result: Err(
+                        "The update check stopped unexpectedly; see the terminal for details."
+                            .to_owned(),
+                    ),
+                    manual,
+                });
+            }
+        });
+    }
+
+    pub(crate) fn ignore_update(&mut self) {
+        let release = match &self.update_status {
+            UpdateStatus::Available(release) => release.clone(),
+            _ => return,
+        };
+        self.settings.ignored_update_version = Some(release.tag.clone());
+        self.save_settings();
+        self.push_log(format!(
+            "Ignored update {}. Startup checks will not prompt for it again.",
+            release.tag
+        ));
+        self.update_status = UpdateStatus::Ignored(release);
+        self.update_prompt_open = false;
+    }
+
+    pub(crate) fn open_update_download(&mut self) {
+        let (tag, url) = match &self.update_status {
+            UpdateStatus::Available(release) | UpdateStatus::Ignored(release) => {
+                (release.tag.clone(), release.url.clone())
+            }
+            _ => return,
+        };
+        match update::open_url(&url) {
+            Ok(()) => {
+                self.update_prompt_open = false;
+                self.push_log(format!("Opened the download page for {tag}: {url}"));
+            }
+            Err(error) => self.push_log(error),
+        }
+    }
+
+    pub(crate) fn open_releases_page(&mut self) {
+        match update::open_url(update::RELEASES_PAGE) {
+            Ok(()) => self.push_log(format!(
+                "Opened the BedrockDroid releases page: {}",
+                update::RELEASES_PAGE
+            )),
+            Err(error) => self.push_log(error),
+        }
+    }
+
+    pub(crate) fn show_update_prompt(&mut self) {
+        if matches!(self.update_status, UpdateStatus::Available(_)) {
+            self.update_prompt_open = true;
+        }
+    }
+
+    pub(crate) fn clear_ignored_update(&mut self) {
+        self.settings.ignored_update_version = None;
+        self.save_settings();
+        if let UpdateStatus::Ignored(release) = &self.update_status {
+            let release = release.clone();
+            let tag = release.tag.clone();
+            self.update_status = UpdateStatus::Available(release);
+            self.update_prompt_open = true;
+            self.push_log(format!("Version {tag} will be offered again."));
+        }
     }
 
     pub(crate) fn save_settings(&mut self) {

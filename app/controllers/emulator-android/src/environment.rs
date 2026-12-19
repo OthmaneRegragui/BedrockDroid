@@ -192,7 +192,8 @@ impl EmulatorEnvironment {
 
 /// The emulator validates its SDK root by looking for `platform-tools/`.
 /// Platform-tools is provisioned under `runtime/`; expose it in the normal SDK
-/// layout through a contained symlink.
+/// layout through a contained symlink on Unix or an NTFS junction on Windows.
+/// Junctions do not require the Windows symlink privilege (error 1314).
 pub fn ensure_sdk_platform_tools(home: &Home) -> Result<(), EmulatorError> {
     let sdk = home.sdk_dir();
     std::fs::create_dir_all(&sdk).map_err(|source| EmulatorError::io(&sdk, source))?;
@@ -227,5 +228,5 @@ fn create_dir_symlink(source: &Path, destination: &Path) -> std::io::Result<()> 
 
 #[cfg(windows)]
 fn create_dir_symlink(source: &Path, destination: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(source, destination)
+    junction::create(source, destination)
 }

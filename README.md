@@ -23,7 +23,9 @@ system scrcpy on `PATH` is also accepted.
 Interfaces available today:
 
 - **`bdgui`** - a native egui launcher for creating, editing, launching, and
-  stopping project-local AVDs.
+  stopping project-local AVDs. It checks the official GitHub releases on
+  startup, offers a download prompt when a newer version exists, and includes
+  an Updates section in Settings with a manual check and ignore controls.
 - **`bdctl`** - a diagnostics and automation CLI that drives the same
   controller crates.
 - **`run-ui.sh`** - opens `bdgui` on a desktop session and falls back to a

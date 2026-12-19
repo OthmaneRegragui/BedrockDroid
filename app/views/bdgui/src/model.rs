@@ -3,6 +3,7 @@
 //! This module knows nothing about rendering. The controller mutates the state
 //! and the view reads it through `pub(crate)` fields.
 
+use crate::update::ReleaseInfo;
 use bd_home::Home;
 use eframe::egui;
 use emulator_android::{
@@ -228,6 +229,7 @@ impl Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct LauncherSettings {
     pub(crate) gpu: GpuMode,
     /// Start windowed launches fullscreen after Android boots.
@@ -243,6 +245,10 @@ pub(crate) struct LauncherSettings {
     pub(crate) scrcpy_quality: ScrcpyQuality,
     /// Guest RAM and vCPU profile for Play.
     pub(crate) guest_memory: GuestMemory,
+    /// Check the official GitHub releases when the launcher starts.
+    pub(crate) check_updates_on_start: bool,
+    /// Release tag whose update prompt was dismissed with Ignore.
+    pub(crate) ignored_update_version: Option<String>,
 }
 
 impl Default for LauncherSettings {
@@ -254,6 +260,8 @@ impl Default for LauncherSettings {
             freeze_apps: true,
             scrcpy_quality: ScrcpyQuality::Auto,
             guest_memory: GuestMemory::Auto,
+            check_updates_on_start: true,
+            ignored_update_version: None,
         }
     }
 }
@@ -328,6 +336,16 @@ pub(crate) struct LicenseDialog {
     pub(crate) reply: mpsc::Sender<bool>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum UpdateStatus {
+    Idle,
+    Checking,
+    UpToDate { latest: String },
+    Available(ReleaseInfo),
+    Ignored(ReleaseInfo),
+    Failed(String),
+}
+
 pub(crate) enum Event {
     Stage(String),
     Log(String),
@@ -335,6 +353,10 @@ pub(crate) enum Event {
     Status(StatusSnapshot),
     CatalogLoaded(Vec<AndroidImage>),
     CatalogFailed(String),
+    UpdateChecked {
+        result: Result<ReleaseInfo, String>,
+        manual: bool,
+    },
     AvdCreated(String),
     Started {
         serial: String,
@@ -447,6 +469,8 @@ pub(crate) struct BedrockGui {
     pub(crate) catalog_choice: Option<usize>,
     pub(crate) catalog_error: Option<String>,
     pub(crate) catalog_loading: bool,
+    pub(crate) update_status: UpdateStatus,
+    pub(crate) update_prompt_open: bool,
     pub(crate) license: Option<LicenseDialog>,
     pub(crate) run_phase: RunPhase,
     pub(crate) run_avd: Option<String>,
@@ -521,5 +545,21 @@ mod tests {
             serde_json::from_str(r#"{"gpu":"host","fullscreen":true,"use_scrcpy":false}"#)
                 .expect("settings object");
         assert!(!settings.use_scrcpy);
+    }
+
+    #[test]
+    fn update_settings_default_and_round_trip() {
+        let legacy: LauncherSettings = serde_json::from_str(r#"{"gpu":"auto","fullscreen":true}"#)
+            .expect("legacy settings object");
+        assert!(legacy.check_updates_on_start);
+        assert_eq!(legacy.ignored_update_version, None);
+
+        let mut settings = legacy;
+        settings.check_updates_on_start = false;
+        settings.ignored_update_version = Some("v0.2.0".to_owned());
+        let encoded = serde_json::to_string(&settings).expect("settings JSON");
+        let decoded: LauncherSettings = serde_json::from_str(&encoded).expect("settings object");
+        assert!(!decoded.check_updates_on_start);
+        assert_eq!(decoded.ignored_update_version.as_deref(), Some("v0.2.0"));
     }
 }

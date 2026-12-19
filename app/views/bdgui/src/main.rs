@@ -9,6 +9,7 @@
 
 mod controller;
 mod model;
+mod update;
 mod view;
 
 use bd_home::Home;

@@ -49,6 +49,29 @@ fn home_with_image(root: &Path, spec: &AvdSpec) -> Home {
 }
 
 #[test]
+fn sdk_platform_tools_link_is_contained_and_idempotent() {
+    let tree = temp_tree("sdk-link");
+    let home = Home::resolve(
+        Some(&tree.join("project")),
+        &tree,
+        &AndroidEnvironment::empty(),
+    )
+    .expect("home");
+    home.ensure_layout().expect("layout");
+    let runtime_tools = home.runtime_dir().join("platform-tools");
+    std::fs::create_dir_all(&runtime_tools).expect("platform-tools");
+    std::fs::write(runtime_tools.join("adb"), b"test").expect("adb");
+    ensure_sdk_platform_tools(&home).expect("first link");
+    ensure_sdk_platform_tools(&home).expect("idempotent link");
+    let linked = home.sdk_dir().join("platform-tools");
+    assert!(linked.is_dir());
+    assert_eq!(
+        std::fs::read(linked.join("adb")).expect("linked adb"),
+        b"test"
+    );
+}
+
+#[test]
 fn parses_emulator_version_output() {
     assert_eq!(
         parse_version_output("Android emulator version 37.2.13.0 (build_id 16740729)"),

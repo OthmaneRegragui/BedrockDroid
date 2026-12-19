@@ -512,8 +512,18 @@ mod tests {
         assert!(text.iter().any(|arg| arg == "-no-user-config"));
         assert!(text.iter().any(|arg| arg == "/usr/share/qemu"));
         assert!(text.iter().any(|arg| arg.starts_with("-qmp")));
+        let expected_disk = disk.to_string_lossy().into_owned();
         assert!(text.iter().any(|arg| {
-            arg.contains("\"filename\":") && arg.contains(disk.to_string_lossy().as_ref())
+            serde_json::from_str::<serde_json::Value>(arg)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("filename")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .as_deref()
+                == Some(expected_disk.as_str())
         }));
         assert!(!text.iter().any(|arg| arg.contains("sh -c")));
         let _ = std::fs::remove_file(disk);

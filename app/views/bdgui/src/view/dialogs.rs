@@ -2,10 +2,113 @@
 
 use super::theme::{MUTED, TEXT};
 use super::widgets::{danger_button, orientation_combo, orientation_label, primary_button};
-use crate::model::BedrockGui;
+use crate::model::{BedrockGui, UpdateStatus};
 use eframe::egui;
 
 impl BedrockGui {
+    pub(super) fn draw_update_window(&mut self, ctx: &egui::Context) {
+        if !self.update_prompt_open {
+            return;
+        }
+        let UpdateStatus::Available(release) = &self.update_status else {
+            self.update_prompt_open = false;
+            return;
+        };
+        let release = release.clone();
+        let mut download = false;
+        let mut ignore = false;
+        egui::Window::new("Update available")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("BedrockDroid {} is available", release.tag))
+                        .size(18.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                if release.title != release.tag {
+                    ui.label(egui::RichText::new(&release.title).color(TEXT));
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "You are running v{}. A newer release is published on GitHub.",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .small()
+                    .color(MUTED),
+                );
+                if let Some(published) = &release.published_at {
+                    let date = published.split('T').next().unwrap_or(published);
+                    ui.label(
+                        egui::RichText::new(format!("Published {date}"))
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                ui.add_space(8.0);
+                if release.notes.is_empty() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Open the GitHub release for notes and the build for this PC.",
+                        )
+                        .color(MUTED),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("update-release-notes")
+                        .max_height(200.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(release.notes.as_str())
+                                        .small()
+                                        .color(MUTED),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                }
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(release.url.as_str())
+                            .monospace()
+                            .small()
+                            .color(MUTED),
+                    )
+                    .selectable(true),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Ignore this version")
+                        .on_hover_text("Do not prompt for this release again")
+                        .clicked()
+                    {
+                        ignore = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(primary_button("Download from GitHub"))
+                            .on_hover_text("Open the GitHub release download page")
+                            .clicked()
+                        {
+                            download = true;
+                        }
+                    });
+                });
+            });
+
+        if download {
+            self.open_update_download();
+        } else if ignore {
+            self.ignore_update();
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(super) fn draw_edit_window(&mut self, ctx: &egui::Context) {
         let Some(edit) = self.edit.as_mut() else {

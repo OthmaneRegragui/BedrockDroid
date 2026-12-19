@@ -2,7 +2,7 @@
 
 use super::theme::{DANGER, MUTED, OK, TEXT, WARNING, card, section_heading};
 use super::widgets::{badge, component_row, primary_button};
-use crate::model::{BedrockGui, Component};
+use crate::model::{BedrockGui, Component, UpdateStatus};
 use eframe::egui;
 use emulator_android::{GpuMode, GuestMemory, ScrcpyQuality};
 use provision::android::AndroidImage;
@@ -93,6 +93,8 @@ impl BedrockGui {
         ui.add_space(14.0);
         self.draw_launcher_settings(ui);
         ui.add_space(14.0);
+        self.draw_update_settings(ui);
+        ui.add_space(14.0);
         self.draw_system_images(ui);
         ui.add_space(14.0);
         card(ui, |ui| {
@@ -117,6 +119,154 @@ impl BedrockGui {
                 .color(MUTED),
             );
         });
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn draw_update_settings(&mut self, ui: &mut egui::Ui) {
+        let checking = matches!(self.update_status, UpdateStatus::Checking);
+        let mut auto_check = self.settings.check_updates_on_start;
+        let mut check_now = false;
+        let mut open_releases = false;
+        let mut open_download = false;
+        let mut show_prompt = false;
+        let mut stop_ignoring = false;
+
+        card(ui, |ui| {
+            section_heading(
+                ui,
+                "Launcher updates",
+                "Checks the official GitHub releases for a newer BedrockDroid.",
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Installed version v{}",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .color(TEXT),
+                );
+                let (label, color) = match &self.update_status {
+                    UpdateStatus::Idle => ("Not checked", MUTED),
+                    UpdateStatus::Checking => ("Checking", WARNING),
+                    UpdateStatus::UpToDate { .. } => ("Up to date", OK),
+                    UpdateStatus::Available(_) => ("Update available", WARNING),
+                    UpdateStatus::Ignored(_) => ("Ignored", MUTED),
+                    UpdateStatus::Failed(_) => ("Check failed", DANGER),
+                };
+                badge(ui, label, color);
+            });
+            ui.add_space(2.0);
+            match &self.update_status {
+                UpdateStatus::Idle => {
+                    ui.label(
+                        egui::RichText::new(
+                            "Run a check to compare this build with the latest GitHub release.",
+                        )
+                        .small()
+                        .color(MUTED),
+                    );
+                }
+                UpdateStatus::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Contacting GitHub...")
+                                .small()
+                                .color(WARNING),
+                        );
+                    });
+                }
+                UpdateStatus::UpToDate { latest } => {
+                    ui.label(
+                        egui::RichText::new(format!("The latest GitHub release is {latest}."))
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                UpdateStatus::Available(release) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Version {} is available on GitHub.",
+                            release.tag
+                        ))
+                        .color(TEXT),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_button("Download from GitHub")).clicked() {
+                            open_download = true;
+                        }
+                        if !self.update_prompt_open && ui.button("Show update prompt").clicked() {
+                            show_prompt = true;
+                        }
+                    });
+                }
+                UpdateStatus::Ignored(release) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Version {} is available but ignored; startup checks will not prompt for it.",
+                            release.tag
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Download from GitHub").clicked() {
+                            open_download = true;
+                        }
+                        if ui.button("Stop ignoring").clicked() {
+                            stop_ignoring = true;
+                        }
+                    });
+                }
+                UpdateStatus::Failed(message) => {
+                    ui.label(
+                        egui::RichText::new(format!("Could not check for updates: {message}"))
+                            .small()
+                            .color(DANGER),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!checking, egui::Button::new("Check now"))
+                    .clicked()
+                {
+                    check_now = true;
+                }
+                if ui.button("Open releases page").clicked() {
+                    open_releases = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut auto_check,
+                "Check GitHub for updates when BedrockDroid starts",
+            );
+        });
+
+        if auto_check != self.settings.check_updates_on_start {
+            self.settings.check_updates_on_start = auto_check;
+            self.save_settings();
+        }
+        if check_now {
+            self.start_update_check(true);
+        }
+        if open_releases {
+            self.open_releases_page();
+        }
+        if open_download {
+            self.open_update_download();
+        }
+        if show_prompt {
+            self.show_update_prompt();
+        }
+        if stop_ignoring {
+            self.clear_ignored_update();
+        }
     }
 
     #[allow(clippy::too_many_lines)]

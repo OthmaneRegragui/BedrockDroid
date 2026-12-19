@@ -5,7 +5,7 @@ use super::theme::{
     paint_status_bar_border, paint_top_bar_border,
 };
 use super::widgets::{badge, format_ram, nav_button, tag_label};
-use crate::model::{BedrockGui, Job, Page, RunPhase};
+use crate::model::{BedrockGui, Job, Page, RunPhase, UpdateStatus};
 use eframe::egui;
 use std::time::Duration;
 
@@ -191,6 +191,7 @@ impl eframe::App for BedrockGui {
         let animating = self.busy.is_some()
             || self.catalog_loading
             || self.gaming_pending
+            || matches!(self.update_status, UpdateStatus::Checking)
             || matches!(
                 self.run_phase,
                 RunPhase::Starting | RunPhase::Booting | RunPhase::Stopping
@@ -198,7 +199,10 @@ impl eframe::App for BedrockGui {
         if animating {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let modal = self.license.is_some() || self.edit.is_some() || self.delete_confirm.is_some();
+        let modal = self.license.is_some()
+            || self.edit.is_some()
+            || self.delete_confirm.is_some()
+            || self.update_prompt_open;
 
         // No frame fill: paint_pixel_background covers the whole area (and
         // falls back to a solid BG rect itself), so a solid fill here would
@@ -246,6 +250,7 @@ impl eframe::App for BedrockGui {
         self.draw_license(ui.ctx());
         self.draw_edit_window(ui.ctx());
         self.draw_delete_window(ui.ctx());
+        self.draw_update_window(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
