@@ -87,6 +87,36 @@ impl Page {
     }
 }
 
+/// Sections of the Settings page, shown one at a time as tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    Components,
+    Emulator,
+    Updates,
+    Images,
+    Project,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Components,
+        Self::Emulator,
+        Self::Updates,
+        Self::Images,
+        Self::Project,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Components => "Components",
+            Self::Emulator => "Emulator",
+            Self::Updates => "Updates",
+            Self::Images => "System images",
+            Self::Project => "Project home",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct EditState {
     pub(crate) name: String,
@@ -453,6 +483,8 @@ pub(crate) struct BedrockGui {
     pub(crate) settings: LauncherSettings,
     pub(crate) status: StatusSnapshot,
     pub(crate) page: Page,
+    /// Selected tab inside the Settings page.
+    pub(crate) settings_tab: SettingsTab,
     pub(crate) selected_avd: String,
     /// Latest live RAM/CPU samples for every running VM.
     pub(crate) vm_usage: Vec<AvdUsage>,

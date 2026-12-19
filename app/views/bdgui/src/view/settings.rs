@@ -1,8 +1,8 @@
 //! Settings page: component setup, launcher preferences, and image catalog.
 
 use super::theme::{DANGER, MUTED, OK, TEXT, WARNING, card, section_heading};
-use super::widgets::{badge, component_row, primary_button};
-use crate::model::{BedrockGui, Component, UpdateStatus};
+use super::widgets::{badge, component_row, primary_button, tab_button};
+use crate::model::{BedrockGui, Component, SettingsTab, UpdateStatus};
 use eframe::egui;
 use emulator_android::{GpuMode, GuestMemory, ScrcpyQuality};
 use provision::android::AndroidImage;
@@ -89,14 +89,24 @@ impl BedrockGui {
         if self.catalog.is_none() && self.catalog_error.is_none() && !self.catalog_loading {
             self.load_catalog();
         }
-        self.draw_components(ui);
-        ui.add_space(14.0);
-        self.draw_launcher_settings(ui);
-        ui.add_space(14.0);
-        self.draw_update_settings(ui);
-        ui.add_space(14.0);
-        self.draw_system_images(ui);
-        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            for tab in SettingsTab::ALL {
+                if tab_button(ui, tab.label(), self.settings_tab == tab).clicked() {
+                    self.settings_tab = tab;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        match self.settings_tab {
+            SettingsTab::Components => self.draw_components(ui),
+            SettingsTab::Emulator => self.draw_launcher_settings(ui),
+            SettingsTab::Updates => self.draw_update_settings(ui),
+            SettingsTab::Images => self.draw_system_images(ui),
+            SettingsTab::Project => self.draw_project_home(ui),
+        }
+    }
+
+    fn draw_project_home(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             section_heading(
                 ui,

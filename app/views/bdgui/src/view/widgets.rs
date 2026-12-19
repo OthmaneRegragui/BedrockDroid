@@ -203,6 +203,21 @@ pub(super) fn nav_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui
     )
 }
 
+pub(super) fn tab_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let text_color = if selected { egui::Color32::WHITE } else { TEXT };
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(12.0).color(text_color))
+            .fill(if selected { ACCENT_DIM } else { SURFACE_ALT })
+            .stroke(egui::Stroke::new(
+                2.0,
+                if selected { ACCENT } else { PIXEL_BLACK },
+            ))
+            .corner_radius(egui::CornerRadius::ZERO)
+            .min_size(egui::vec2(0.0, 36.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub(super) fn badge(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     egui::Frame::NONE
         .fill(color.gamma_multiply(0.18))

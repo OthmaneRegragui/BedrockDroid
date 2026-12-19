@@ -11,8 +11,12 @@ use std::time::Duration;
 
 impl BedrockGui {
     fn draw_page(&mut self, ui: &mut egui::Ui) {
+        let scroll_id = match self.page {
+            Page::Settings => format!("page-scroll-settings-{}", self.settings_tab.label()),
+            _ => format!("page-scroll-{}", self.page.label()),
+        };
         egui::ScrollArea::vertical()
-            .id_salt("page-scroll")
+            .id_salt(scroll_id)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.label(

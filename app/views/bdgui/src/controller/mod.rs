@@ -7,7 +7,7 @@ mod jobs;
 
 use crate::model::{
     BedrockGui, Component, Config, EditState, Event, InstalledImage, Job, LaunchTarget,
-    LauncherSettings, Page, RunPhase, StatusSnapshot, UpdateStatus,
+    LauncherSettings, Page, RunPhase, SettingsTab, StatusSnapshot, UpdateStatus,
 };
 use crate::update;
 use android_adb::Adb;
@@ -104,6 +104,7 @@ impl BedrockGui {
             settings,
             status,
             page: Page::Play,
+            settings_tab: SettingsTab::Components,
             selected_avd,
             vm_usage: Vec::new(),
             usage_rx: None,
