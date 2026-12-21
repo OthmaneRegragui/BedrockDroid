@@ -6,8 +6,10 @@
 
 use serde::Serialize;
 use std::fmt;
+#[cfg(any(unix, test))]
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub const UNKNOWN_REFRESH_HZ: f32 = 0.0;
 
@@ -18,6 +20,7 @@ pub enum DisplaySource {
     WlrRandr,
     Xrandr,
     Sysfs,
+    Windows,
 }
 
 impl DisplaySource {
@@ -28,6 +31,7 @@ impl DisplaySource {
             Self::WlrRandr => "wlr-randr",
             Self::Xrandr => "xrandr",
             Self::Sysfs => "DRM sysfs",
+            Self::Windows => "Windows display WMI",
         }
     }
 
@@ -38,6 +42,7 @@ impl DisplaySource {
             Self::WlrRandr => "wlr-randr",
             Self::Xrandr => "xrandr",
             Self::Sysfs => "sysfs",
+            Self::Windows => "windows",
         }
     }
 }
@@ -67,11 +72,7 @@ impl fmt::Display for DisplayError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound { attempts } => {
-                write!(
-                    formatter,
-                    "could not detect the primary display; tried Mutter DisplayConfig, \
-                     wlr-randr, xrandr, and DRM sysfs"
-                )?;
+                write!(formatter, "could not detect the primary display")?;
                 if !attempts.is_empty() {
                     write!(formatter, ": {}", attempts.join("; "))?;
                 }
@@ -84,61 +85,150 @@ impl fmt::Display for DisplayError {
 impl std::error::Error for DisplayError {}
 
 /// Detect the primary monitor's pixel size and refresh rate.
+///
+/// Detection spawns helper processes, so the first result is cached for the
+/// lifetime of the process; Play asks for it both when planning the AVD panel
+/// and when computing the guest vsync rate.
 pub fn detect_primary_display() -> Result<DisplayInfo, DisplayError> {
-    let mut attempts = Vec::new();
+    static CACHE: OnceLock<Result<DisplayInfo, DisplayError>> = OnceLock::new();
+    CACHE.get_or_init(detect_primary_display_uncached).clone()
+}
 
-    if let Ok(text) = run_command(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.gnome.Mutter.DisplayConfig",
-            "--object-path",
-            "/org/gnome/Mutter/DisplayConfig",
-            "--method",
-            "org.gnome.Mutter.DisplayConfig.GetCurrentState",
-        ],
-    ) {
-        if let Some(info) = parse_mutter_state(&text) {
-            return Ok(info);
-        }
-        attempts.push("Mutter GetCurrentState returned no usable mode".to_owned());
-    } else {
-        attempts.push("Mutter DisplayConfig is unavailable".to_owned());
+fn detect_primary_display_uncached() -> Result<DisplayInfo, DisplayError> {
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_display().map_err(|attempt| DisplayError::NotFound {
+            attempts: vec![attempt],
+        })
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut attempts = Vec::new();
 
-    if let Ok(text) = run_command("wlr-randr", &[]) {
-        if let Some(info) = parse_wlr_randr(&text) {
-            return Ok(info);
+        if let Ok(text) = run_command(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Mutter.DisplayConfig",
+                "--object-path",
+                "/org/gnome/Mutter/DisplayConfig",
+                "--method",
+                "org.gnome.Mutter.DisplayConfig.GetCurrentState",
+            ],
+        ) {
+            if let Some(info) = parse_mutter_state(&text) {
+                return Ok(info);
+            }
+            attempts.push("Mutter GetCurrentState returned no usable mode".to_owned());
+        } else {
+            attempts.push("Mutter DisplayConfig is unavailable".to_owned());
         }
-        attempts.push("wlr-randr reported no enabled output".to_owned());
-    } else {
-        attempts.push("wlr-randr is unavailable".to_owned());
-    }
 
-    if let Ok(text) = run_command("xrandr", &["--current"]) {
-        if let Some(info) = parse_xrandr(&text) {
-            return Ok(info);
+        if let Ok(text) = run_command("wlr-randr", &[]) {
+            if let Some(info) = parse_wlr_randr(&text) {
+                return Ok(info);
+            }
+            attempts.push("wlr-randr reported no enabled output".to_owned());
+        } else {
+            attempts.push("wlr-randr is unavailable".to_owned());
         }
-        attempts.push("xrandr reported no connected output".to_owned());
-    } else {
-        attempts.push("xrandr is unavailable".to_owned());
-    }
 
-    match discover_sysfs() {
-        Ok(Some(info)) => Ok(info),
-        Ok(None) => {
-            attempts.push("DRM sysfs has no connected output modes".to_owned());
-            Err(DisplayError::NotFound { attempts })
+        if let Ok(text) = run_command("xrandr", &["--current"]) {
+            if let Some(info) = parse_xrandr(&text) {
+                return Ok(info);
+            }
+            attempts.push("xrandr reported no connected output".to_owned());
+        } else {
+            attempts.push("xrandr is unavailable".to_owned());
         }
-        Err(error) => {
-            attempts.push(format!("DRM sysfs could not be read: {error}"));
-            Err(DisplayError::NotFound { attempts })
+
+        match discover_sysfs() {
+            Ok(Some(info)) => Ok(info),
+            Ok(None) => {
+                attempts.push("DRM sysfs has no connected output modes".to_owned());
+                Err(DisplayError::NotFound { attempts })
+            }
+            Err(error) => {
+                attempts.push(format!("DRM sysfs could not be read: {error}"));
+                Err(DisplayError::NotFound { attempts })
+            }
         }
     }
 }
 
+/// Query the active display mode through WMI. Windows graphics drivers expose
+/// the current adapter mode as `WxH@Hz` lines; the largest live adapter wins
+/// on multi-monitor hosts.
+#[cfg(target_os = "windows")]
+fn detect_windows_display() -> Result<DisplayInfo, String> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentHorizontalResolution -gt 0 } | ForEach-Object { \"$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)@$($_.CurrentRefreshRate)\" }",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("could not run PowerShell: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "PowerShell exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    parse_windows_modes(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "Windows display WMI reported no active mode".to_owned())
+}
+
+/// Parse `WxH@Hz` mode lines printed by the Windows display probe.
+#[cfg(any(target_os = "windows", test))]
+#[must_use]
+pub fn parse_windows_modes(text: &str) -> Option<DisplayInfo> {
+    let mut best: Option<(u32, u32, f32)> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((size, refresh)) = line.split_once('@') else {
+            continue;
+        };
+        let Some((width, height)) = size.split_once('x') else {
+            continue;
+        };
+        let (Ok(width), Ok(height)) = (width.parse::<u32>(), height.parse::<u32>()) else {
+            continue;
+        };
+        if !(320..=16_384).contains(&width) || !(200..=16_384).contains(&height) {
+            continue;
+        }
+        let refresh = refresh.trim().parse::<f32>().unwrap_or(UNKNOWN_REFRESH_HZ);
+        let refresh = if (1.0..=500.0).contains(&refresh) {
+            refresh
+        } else {
+            UNKNOWN_REFRESH_HZ
+        };
+        let replace = best.is_none_or(|(best_w, best_h, best_hz)| {
+            let area = u64::from(width) * u64::from(height);
+            let best_area = u64::from(best_w) * u64::from(best_h);
+            area > best_area || (area == best_area && refresh > best_hz)
+        });
+        if replace {
+            best = Some((width, height, refresh));
+        }
+    }
+    best.map(|(width, height, refresh_hz)| DisplayInfo {
+        width,
+        height,
+        refresh_hz,
+        source: DisplaySource::Windows,
+    })
+}
+
+#[cfg(any(unix, test))]
 fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -355,6 +445,7 @@ fn parse_xrandr_mode(line: &str) -> Option<(u32, u32, f32)> {
     Some((width, height, refresh))
 }
 
+#[cfg(any(unix, test))]
 fn discover_sysfs() -> Result<Option<DisplayInfo>, std::io::Error> {
     const DRM_ROOT: &str = "/sys/class/drm";
     let mut candidates = Vec::new();
@@ -381,6 +472,7 @@ fn discover_sysfs() -> Result<Option<DisplayInfo>, std::io::Error> {
     Ok(candidates.into_iter().next())
 }
 
+#[cfg(any(unix, test))]
 fn parse_sysfs_modes(text: &str, _path: &Path) -> Option<DisplayInfo> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     let (width, height) = line.split_once('x')?;
@@ -464,6 +556,17 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
         assert_eq!((info.width, info.height), (1920, 1080));
         assert!((info.refresh_hz - UNKNOWN_REFRESH_HZ).abs() < f32::EPSILON);
         assert_eq!(info.source, DisplaySource::Sysfs);
+    }
+
+    #[test]
+    fn parses_windows_modes() {
+        let text = "1024x768@60\r\n1920x1080@144\r\n1920x1080@60\r\n";
+        let info = parse_windows_modes(text).expect("windows mode");
+        assert_eq!((info.width, info.height), (1920, 1080));
+        assert!((info.refresh_hz - 144.0).abs() < 0.01);
+        assert_eq!(info.source, DisplaySource::Windows);
+        assert!(parse_windows_modes("").is_none());
+        assert!(parse_windows_modes("0x0@0\r\n").is_none());
     }
 
     #[test]

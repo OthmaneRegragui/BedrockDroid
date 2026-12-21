@@ -121,10 +121,6 @@ impl RunningEmulator {
         // Once the serial is in `device` state, listing devices on every tick
         // is redundant: a targeted property read is enough until boot finishes.
         let mut device_ready = false;
-        // The emulator can briefly report `unauthorized` while its adb daemon
-        // starts; allow that state to settle instead of failing the whole boot.
-        let mut not_ready_since: Option<Instant> = None;
-        let state_grace = Duration::from_secs(30);
         loop {
             if let Some(child) = self.child.as_mut()
                 && let Some(status) = child
@@ -134,7 +130,7 @@ impl RunningEmulator {
                 return Err(EmulatorError::EarlyExit {
                     status: status.to_string(),
                     log: self.paths.stderr_log.clone(),
-                    details: log_tail(&self.paths.stderr_log),
+                    details: log_tail(&self.paths),
                 });
             }
 
@@ -147,22 +143,21 @@ impl RunningEmulator {
                             match device.state.as_str() {
                                 "device" => {
                                     device_ready = true;
-                                    not_ready_since = None;
                                 }
-                                "offline" | "connecting" | "booting" | "unauthorized" => {
-                                    let since = *not_ready_since.get_or_insert_with(Instant::now);
-                                    if since.elapsed() >= state_grace || Instant::now() >= deadline
-                                    {
-                                        return Err(EmulatorError::DeviceNotReady {
-                                            serial: self.serial.clone(),
-                                            state: device.state.clone(),
-                                        });
-                                    }
-                                }
+                                // The emulator reports `offline` from launch
+                                // until adbd starts inside the guest. A cold
+                                // first boot on a slow or virtualized host can
+                                // stay offline for minutes, so only the overall
+                                // boot deadline bounds this state; a stuck
+                                // unauthorized/offline device still ends in a
+                                // timeout error with the emulator log tail.
+                                "offline" | "connecting" | "booting" | "unauthorized" => {}
                                 state => {
                                     return Err(EmulatorError::DeviceNotReady {
                                         serial: self.serial.clone(),
                                         state: state.to_owned(),
+                                        log: self.paths.stderr_log.clone(),
+                                        details: log_tail(&self.paths),
                                     });
                                 }
                             }
@@ -198,6 +193,7 @@ impl RunningEmulator {
                     serial: self.serial.clone(),
                     timeout_secs: timeout.as_secs(),
                     log: self.paths.stderr_log.clone(),
+                    details: log_tail(&self.paths),
                 });
             }
             sleep(Duration::from_secs(1)).await;
@@ -249,7 +245,7 @@ impl RunningEmulator {
                         Err(EmulatorError::io(&self.paths.stderr_log, source))
                     }
                     Err(_) => {
-                        let _ = child.start_kill();
+                        self.force_stop(&mut child);
                         let _ = child.wait().await;
                         Err(EmulatorError::Process(
                             "the emulator did not exit after `adb emu kill`".to_owned(),
@@ -258,6 +254,16 @@ impl RunningEmulator {
                 }
             }
         }
+    }
+
+    /// Kill the emulator together with the QEMU workers it launched.
+    ///
+    /// The official launcher owns a separate QEMU process. Killing only the
+    /// launcher leaves that child alive holding the AVD lock, guest RAM, and
+    /// console port, so the next launch exits immediately with an error.
+    fn force_stop(&self, child: &mut Child) {
+        let _ = terminate_process(self.pid);
+        let _ = child.start_kill();
     }
 
     /// Ask ADB to shut the emulator down, then wait briefly before killing it.
@@ -270,7 +276,7 @@ impl RunningEmulator {
             // The console refused the shutdown (or ADB was already gone).
             // Kill the emulator process now instead of waiting for a timeout.
             // The stop request itself succeeded.
-            let _ = child.start_kill();
+            self.force_stop(&mut child);
             let _ = child.wait().await;
             return Ok(EmulatorExit {
                 exit_code: None,
@@ -282,7 +288,7 @@ impl RunningEmulator {
             Ok(Ok(status)) => status,
             Ok(Err(source)) => return Err(EmulatorError::io(&self.paths.stderr_log, source)),
             Err(_) => {
-                let _ = child.start_kill();
+                self.force_stop(&mut child);
                 let _ = child.wait().await;
                 return Ok(EmulatorExit {
                     exit_code: None,
@@ -302,13 +308,15 @@ impl RunningEmulator {
 impl Drop for RunningEmulator {
     fn drop(&mut self) {
         if let Some(child) = self.child.as_mut() {
+            let _ = terminate_process(self.pid);
             let _ = child.start_kill();
         }
     }
 }
 
-/// Ask an emulator process to terminate when its console refused a clean
-/// shutdown. The PID is the emulator child recorded by the launcher.
+/// Ask an emulator process tree to terminate when its console refused a clean
+/// shutdown. The PID is the emulator child recorded by the launcher; the
+/// emulator spawns QEMU workers beneath it, so descendants must go down too.
 pub fn terminate_process(pid: u32) -> Result<(), EmulatorError> {
     if pid == 0 {
         return Err(EmulatorError::Invalid(
@@ -316,29 +324,77 @@ pub fn terminate_process(pid: u32) -> Result<(), EmulatorError> {
         ));
     }
     #[cfg(unix)]
-    let status = std::process::Command::new("kill")
-        .arg("-TERM")
-        .arg(pid.to_string())
-        .status();
+    {
+        let mut pids = process_descendants(pid);
+        // Children first so the launcher cannot respawn anything while its
+        // own shutdown handler is still running.
+        pids.reverse();
+        let mut signaled_root = false;
+        for target in pids {
+            let status = std::process::Command::new("kill")
+                .arg("-TERM")
+                .arg(target.to_string())
+                .status();
+            match status {
+                Ok(status) if status.success() && target == pid => signaled_root = true,
+                Ok(_) => {}
+                Err(source) => {
+                    return Err(EmulatorError::Process(format!(
+                        "could not run the process terminator for PID {target}: {source}"
+                    )));
+                }
+            }
+        }
+        if signaled_root {
+            Ok(())
+        } else {
+            Err(EmulatorError::Process(format!(
+                "could not terminate emulator PID {pid}"
+            )))
+        }
+    }
     #[cfg(windows)]
-    let status = std::process::Command::new("taskkill")
-        .arg("/PID")
-        .arg(pid.to_string())
-        .args(["/T", "/F"])
-        .status();
+    {
+        let status = std::process::Command::new("taskkill")
+            .arg("/PID")
+            .arg(pid.to_string())
+            .args(["/T", "/F"])
+            .status();
+        match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(EmulatorError::Process(format!(
+                "could not terminate emulator PID {pid}: {status}"
+            ))),
+            Err(source) => Err(EmulatorError::Process(format!(
+                "could not run the process terminator for PID {pid}: {source}"
+            ))),
+        }
+    }
     #[cfg(not(any(unix, windows)))]
-    let status: std::io::Result<std::process::ExitStatus> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "process termination is not implemented on this platform",
-    ));
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(EmulatorError::Process(format!(
-            "could not terminate emulator PID {pid}: {status}"
-        ))),
-        Err(source) => Err(EmulatorError::Process(format!(
-            "could not run the process terminator for PID {pid}: {source}"
-        ))),
+    Err(EmulatorError::Process(
+        "process termination is not implemented on this platform".to_owned(),
+    ))
+}
+
+/// Collect `pid` and its live descendants. Linux reads `/proc`; other Unix
+/// systems only know the root process.
+#[cfg(unix)]
+fn process_descendants(pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let processes = platform::sample_processes_where(|_| true);
+        let mut pids: Vec<u32> = platform::process_tree(&processes, pid)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect();
+        if !pids.contains(&pid) {
+            pids.push(pid);
+        }
+        pids
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        vec![pid]
     }
 }
 
@@ -555,15 +611,35 @@ fn create_run_paths(home: &Home, avd: &str) -> Result<EmulatorRunPaths, Emulator
     })
 }
 
-fn log_tail(path: &Path) -> String {
+/// Last lines of the emulator's stderr and stdout logs, for error messages.
+///
+/// The emulator writes most diagnostics (including the reason it exited) to
+/// stdout while stderr often carries only toolkit warnings, so both streams
+/// are included.
+fn log_tail(paths: &EmulatorRunPaths) -> String {
+    let mut parts = Vec::new();
+    for (label, path) in [("stderr", &paths.stderr_log), ("stdout", &paths.stdout_log)] {
+        let tail = file_tail(path, 12);
+        if !tail.is_empty() {
+            parts.push(format!("[{label}] {tail}"));
+        }
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", parts.join("\n"))
+    }
+}
+
+fn file_tail(path: &Path, lines: usize) -> String {
     let Ok(text) = std::fs::read_to_string(path) else {
         return String::new();
     };
-    let lines: Vec<&str> = text.lines().rev().take(20).collect();
-    let tail = lines.into_iter().rev().collect::<Vec<_>>().join("\n");
-    if tail.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", tail.trim())
-    }
+    let tail: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .take(lines)
+        .collect();
+    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
 }

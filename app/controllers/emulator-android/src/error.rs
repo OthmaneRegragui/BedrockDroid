@@ -35,15 +35,25 @@ pub enum EmulatorError {
         details: String,
     },
 
-    #[error("Android Emulator did not finish booting `{serial}` within {timeout_secs}s; see {log}")]
+    #[error(
+        "Android Emulator did not finish booting `{serial}` within {timeout_secs}s; see {log}{details}"
+    )]
     BootTimeout {
         serial: String,
         timeout_secs: u64,
         log: PathBuf,
+        details: String,
     },
 
-    #[error("Android device `{serial}` reported state `{state}` before boot completed")]
-    DeviceNotReady { serial: String, state: String },
+    #[error(
+        "Android device `{serial}` reported state `{state}` before boot completed; see {log}{details}"
+    )]
+    DeviceNotReady {
+        serial: String,
+        state: String,
+        log: PathBuf,
+        details: String,
+    },
 
     #[error("could not start the Android Emulator: {0}")]
     Process(String),

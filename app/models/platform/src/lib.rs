@@ -6,6 +6,8 @@
 mod display;
 pub mod process;
 
+#[cfg(any(target_os = "windows", test))]
+pub use display::parse_windows_modes;
 pub use display::{
     DisplayError, DisplayInfo, DisplaySource, UNKNOWN_REFRESH_HZ, detect_primary_display,
     parse_mutter_state, parse_wlr_randr, parse_xrandr,
@@ -30,8 +32,9 @@ pub struct HostCapacity {
 /// Read host CPU and memory capacity without changing host state.
 ///
 /// CPU detection is portable through [`std::thread::available_parallelism`].
-/// Memory comes from `/proc/meminfo` on Linux; other platforms report `0` so
-/// callers can treat the value as unknown instead of guessing.
+/// Memory comes from `/proc/meminfo` on Linux and from the Windows WMI
+/// operating-system record on Windows; other platforms report `0` so callers
+/// can treat the value as unknown instead of guessing.
 #[must_use]
 pub fn detect_host_capacity() -> HostCapacity {
     HostCapacity {
@@ -50,9 +53,65 @@ fn detected_memory_mib() -> u32 {
         .unwrap_or(0)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+fn detected_memory_mib() -> u32 {
+    windows_memory::total_visible_memory_mib().unwrap_or(0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn detected_memory_mib() -> u32 {
     0
+}
+
+/// Parse a Windows memory query that reports total KiB (PowerShell emits a
+/// bare number, `wmic` emits `Key=Value` lines) into MiB.
+#[must_use]
+pub fn parse_windows_total_memory_mib(text: &str) -> Option<u32> {
+    let kib = text
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .find(|value| *value > 0)?;
+    u32::try_from(kib / 1024).ok()
+}
+
+/// Query total physical memory from Windows without Win32 FFI.
+///
+/// The workspace forbids `unsafe`, so the query goes through PowerShell's
+/// CIM cmdlet with `wmic` as the fallback for older images. A hidden console
+/// flag keeps the GUI from flashing a console window on startup.
+#[cfg(target_os = "windows")]
+mod windows_memory {
+    use super::parse_windows_total_memory_mib;
+    use std::os::windows::process::CommandExt as _;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    pub(super) fn total_visible_memory_mib() -> Option<u32> {
+        command_memory_mib(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize",
+            ],
+        )
+        .or_else(|| command_memory_mib("wmic", &["OS", "Get", "TotalVisibleMemorySize", "/Value"]))
+    }
+
+    fn command_memory_mib(program: &str, args: &[&str]) -> Option<u32> {
+        let output = Command::new(program)
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_windows_total_memory_mib(&String::from_utf8_lossy(&output.stdout))
+    }
 }
 
 /// Parse the `MemTotal` line of `/proc/meminfo` into MiB.
@@ -361,6 +420,16 @@ mod tests {
         assert_eq!(parse_meminfo_total_mib(sample), Some(13_709));
         assert_eq!(parse_meminfo_total_mib("MemFree: 1 kB\n"), None);
         assert_eq!(parse_meminfo_total_mib("MemTotal: not-a-number kB\n"), None);
+    }
+
+    #[test]
+    fn parses_windows_memory_queries() {
+        assert_eq!(parse_windows_total_memory_mib("4194304\r\n"), Some(4096));
+        assert_eq!(
+            parse_windows_total_memory_mib("TotalVisibleMemorySize=3932160\r\n"),
+            Some(3840)
+        );
+        assert_eq!(parse_windows_total_memory_mib(""), None);
     }
 
     #[test]
