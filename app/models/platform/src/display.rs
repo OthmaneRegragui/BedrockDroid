@@ -228,7 +228,7 @@ pub fn parse_windows_modes(text: &str) -> Option<DisplayInfo> {
     })
 }
 
-#[cfg(any(unix, test))]
+#[cfg(not(target_os = "windows"))]
 fn run_command(program: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
@@ -445,7 +445,7 @@ fn parse_xrandr_mode(line: &str) -> Option<(u32, u32, f32)> {
     Some((width, height, refresh))
 }
 
-#[cfg(any(unix, test))]
+#[cfg(not(target_os = "windows"))]
 fn discover_sysfs() -> Result<Option<DisplayInfo>, std::io::Error> {
     const DRM_ROOT: &str = "/sys/class/drm";
     let mut candidates = Vec::new();
